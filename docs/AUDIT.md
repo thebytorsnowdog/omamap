@@ -23,7 +23,7 @@ First-party display code puts file values in text nodes or attributes. The fixed
 
 I did not restyle the interface, rename modules, or change vendored files. The vendored hashes match published releases, and the advisory check found nothing to upgrade. I did not change `crossOrigin: true` on tile layers. That flag makes the image request send an `Origin` header. I could not run the Qt window here, so I did not check whether the tiles still load without it. The request filter already clears `Referer` and sets the User-Agent. I did not confirm whether Chromium still adds `Sec-CH-UA` client hints after that interceptor.
 
-Numeric range classification still sorts its values in one step inside `buildRanges` in `core/style.js`. The table sort already yields. The 512 MiB workspace figure is still an estimate, not a process limit. Lowering it would change which files open.
+Numeric range classification in `buildRanges` (`core/style.js`) now yields every 8,192 features while collecting values. The `values.sort()` step is still one shot. The 512 MiB workspace figure is still an estimate, not a process limit. Lowering it would change which files open.
 
 ## Follow-up fixes
 
@@ -31,12 +31,15 @@ Numeric range classification still sorts its values in one step inside `buildRan
 
 Loose and archived KML and GPX now run the sliced XML scanner from pull request 28 in the import worker. Cancel terminates the worker, rejects the pending import, and clears the loading state. The next import starts a fresh worker. Imports retain the 100 MiB XML file cap, and the scanner still enforces XML structure limits and rejects `DOCTYPE` and `ENTITY` declarations. Worker XML conversion checks a 60-second budget at scanner slice boundaries and after validation. [Pull request 28](https://github.com/thebytorsnowdog/omamap/pull/28)
 
+## Closed after the 29 October audit
+
+- [Pull request 18](https://github.com/thebytorsnowdog/omamap/pull/18) landed: the host now refuses opened files over the import size limits, sets `Content-Length`, and reads only up to the size captured when the inode was opened. Later work (`regular_file`, FIFO refusal in [#23](https://github.com/thebytorsnowdog/omamap/pull/23), single-use file URLs) opens that inode directly, so a path swap cannot change which file is served. Overwriting the same inode in place can still change bytes up to that captured size.
+- Mollweide is refused in first-party code (`assertProjectionSupported` in `core/parse.js`) before bundled proj4 runs, so the uncapped loop in `core/vendor/shp.js` is not entered. The vendor file and its hash pin are unchanged. (3 December 2026)
+
 ## Remaining risks
 
 - If the worker cannot start, KML and GPX fall back to the page's sliced scanner. Cancel takes effect between slices. The worker's elapsed-time check also takes effect between slices, so an individual step can run past the deadline.
 - The workspace budget does not cap Chromium, GPU memory, or temporary copies inside shpjs and the page. A renderer crash still drops unsaved work.
-- Bundled proj4, in `core/vendor/shp.js`, has an unbounded Mollweide loop in the forward path. Patching it in place would break the pinned SHA-256 and the byte-for-byte upstream release check. The loop runs in the import worker, which Cancel can terminate.
-- A swapped file can still change which bytes are served, up to the size captured when the response starts, if [pull request 18](https://github.com/thebytorsnowdog/omamap/pull/18) lands. Without that change, the host streams until EOF.
 - Tile servers still see the viewed area, the client IP address, and the User-Agent. I am not sure whether client hints add a browser version on top of that.
 - Qt WebEngine and its Chromium build come from the operating system. I did not compare that build with upstream advisories. Keep the system packages updated.
 - `npm run serve` does not send the CSP header. `frame-ancestors` in the page meta tag is ignored by browsers. The Qt host sends the header. The development server is not the installed app.

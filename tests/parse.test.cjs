@@ -240,6 +240,25 @@ test("zipped shapefile fixture loads one point", async () => {
   assert.equal(layers[0].geojson.features.length, 1);
 });
 
+test("Mollweide projections are rejected before conversion", async () => {
+  const wkt = 'PROJCS["World_Mollweide",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Mollweide"],PARAMETER["False_Easting",0.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",0.0],UNIT["Meter",1.0]]';
+  const proj4 = "+proj=moll +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs";
+  assert.throws(() => P.assertProjectionSupported(wkt), /Mollweide projection is not supported/);
+  assert.throws(() => P.assertProjectionSupported(proj4), /Mollweide projection is not supported/);
+  assert.throws(() => P.assertProjectionSupported("ESRI:54009"), /Mollweide projection is not supported/);
+  P.assertProjectionSupported('PROJCS["WGS 84 / Pseudo-Mercator",PROJECTION["Mercator_1SP"]]');
+  const entries = P.extractZip(fixture("projected-components.zip"));
+  const parts = {};
+  for (const [name, bytes] of entries) {
+    const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+    parts[ext] = bytes;
+  }
+  await assert.rejects(
+    P.parseShapefileSet("world", { shp: parts.shp, dbf: parts.dbf, prj: new TextEncoder().encode(wkt).buffer }),
+    /Mollweide projection is not supported/
+  );
+});
+
 test("shapefile with .prj is reprojected to WGS84", async () => {
   const layers = await P.parseBytes("projected.zip", fixture("projected-components.zip"));
   const [lon, lat] = layers[0].geojson.features[0].geometry.coordinates;

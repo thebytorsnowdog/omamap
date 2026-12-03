@@ -1603,12 +1603,31 @@
     return { name: name, geojson: validateFeatureCollection(raw), warnings: warnings };
   }
 
+  /* Bundled proj4's Mollweide forward path has an uncapped loop. Refuse
+     that projection here so import never enters it. */
+  function assertProjectionSupported(prj) {
+    if (prj == null) return;
+    const text = String(prj);
+    const compact = text.replace(/\s+/g, " ");
+    const lower = compact.toLowerCase();
+    const blocked = /\+proj=moll(?:\s|$)/.test(lower)
+      || /projection\s*\[\s*"mollweide/.test(lower)
+      || /\bmollweide\b/.test(lower)
+      || /\b(?:epsg|esri)\s*:\s*54009\b/.test(lower);
+    if (blocked) {
+      throw new Error("The Mollweide projection is not supported (its converter can hang). Reproject the file to WGS84 and try again.");
+    }
+  }
+
   async function shapefileParts(parts) {
     if (!parts.shp) throw new Error("Shapefile is missing its .shp file.");
     checkShapefile(parts.shp, parts.dbf);
     const input = { shp: parts.shp };
     if (parts.dbf) input.dbf = parts.dbf;
-    if (parts.prj) input.prj = decodeText(parts.prj);
+    if (parts.prj) {
+      input.prj = decodeText(parts.prj);
+      assertProjectionSupported(input.prj);
+    }
     if (parts.cpg) input.cpg = decodeText(parts.cpg);
     return root.shp(input);
   }
@@ -1868,7 +1887,8 @@
     profileBlob: profileBlob,
     extractZip: extractZip,
     parseBytes: parseBytes,
-    parseShapefileSet: parseShapefileSet
+    parseShapefileSet: parseShapefileSet,
+    assertProjectionSupported: assertProjectionSupported
   };
   root.OmaParse = api;
   if (typeof module === "object" && module.exports) module.exports = api;
