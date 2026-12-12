@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { performance } = require("node:perf_hooks");
 
 function table(properties, overrides = {}) {
   const elements = new Map();
@@ -64,6 +65,37 @@ test("table search includes nested values, ignores case, and combines with view 
   assert.deepEqual(Array.from(t.order), [0, 1, 2, 3]);
 });
 
+test("generated selective search serialises only in-view rows and keeps stable order", async (testContext) => {
+  const size = 50000;
+  const expected = [[], [], []];
+  let serialised = 0;
+  const values = Array.from({ length: size }, (_, i) => {
+    const rank = Math.floor(i / 100) % expected.length;
+    if (i % 100 === 0 && i % 400 !== 0) expected[rank].push(i);
+    return {
+      rank,
+      metadata: {
+        toJSON() {
+          serialised++;
+          return { name: i % 400 === 0 ? "canal" : "ROAD", description: "generated ".repeat(24) };
+        }
+      }
+    };
+  });
+  const { table: t } = table(values, { performance });
+  t.ds.layers = values.map((_, i) => ({ visible: i % 100 === 0 }));
+  t.inView = true;
+  t.inViewTest = () => (layer) => layer.visible;
+  t.query = "road";
+  t.sort = { field: "rank", dir: 1 };
+
+  const start = performance.now();
+  await t.refilter();
+  testContext.diagnostic(`${serialised}/${size} rows serialised in ${(performance.now() - start).toFixed(1)} ms`);
+  assert.deepEqual(Array.from(t.order), expected.flat());
+  assert.equal(serialised, size / 100);
+});
+
 test("table uses natural text sorting without inheriting missing prototype fields", async () => {
   const { table: t } = table([
     { toString: "Road 10" }, {}, { toString: "road 2" }, { toString: "Road 1" }
@@ -93,6 +125,9 @@ test("a superseded cooperative search cannot overwrite the latest results", asyn
     performance: { now: () => now },
     setTimeout(fn) { timers.push(fn); }
   });
+  t.ds.layers = Array.from({ length: 300 }, (_, i) => ({ visible: i === 0 || i === 299 }));
+  t.inView = true;
+  t.inViewTest = () => (layer) => layer.visible;
   const rowText = t.rowText;
   let useBudget = true;
   t.rowText = function (i) {

@@ -305,8 +305,8 @@ const Table = {
         await pause(); if (this.revision !== revision || this.ds !== ds) return;
       }
       if (typeof isFeatureHiddenByClass === "function" && isFeatureHiddenByClass(ds, i)) continue;
-      if (q && this.rowText(i).indexOf(q) < 0) continue;
       if (visible && !visible(ds.layers[i])) continue;
+      if (q && this.rowText(i).indexOf(q) < 0) continue;
       order.push(i);
     }
     if (this.sort) {

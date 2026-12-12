@@ -72,6 +72,7 @@ jobs:
       - run: cmake -S host -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
+      - run: python3 -m unittest -v test_audit_regression
       - name: Native host smoke tests
         run: |
           xvfb-run -a dbus-run-session -- tests/host-smoke.sh
