@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/geopackage+sqlite3">
+    <comment>GeoPackage spatial data</comment>
+    <glob pattern="*.gpkg"/>
+  </mime-type>
   <!-- GeoJSON is not in every shared-mime-info release; declare it so file
        managers offer OmaMap for .geojson files. -->
   <mime-type type="application/geo+json">

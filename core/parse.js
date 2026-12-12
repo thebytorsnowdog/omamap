@@ -395,12 +395,44 @@
       || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000;
   }
 
-  function exactCoordinate(value, label) {
+  function exactCoordinate(value, label, fieldName) {
     const text = String(value == null ? "" : value).trim();
-    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) throw new Error(label + " must be a complete numeric value.");
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) {
+      const err = new Error(label + " must be a complete numeric value.");
+      if (fieldName) err.field = fieldName;
+      throw err;
+    }
     const number = Number(text);
-    if (!Number.isFinite(number)) throw new Error(label + " must be finite.");
+    if (!Number.isFinite(number)) {
+      const err = new Error(label + " must be finite.");
+      if (fieldName) err.field = fieldName;
+      throw err;
+    }
     return number;
+  }
+
+  function parseCoordinatePair(xValue, yValue, crs, prefix, xField, yField) {
+    const where = prefix || "Coordinate";
+    const grid = crs === "bng";
+    if (!grid && crs !== "wgs84") throw new Error("Unsupported coordinate system.");
+    const x = exactCoordinate(xValue, where + (grid ? " easting" : " longitude"), xField);
+    const y = exactCoordinate(yValue, where + (grid ? " northing" : " latitude"), yField);
+    if (grid) {
+      if (!inBng(x, y)) {
+        const err = new Error(where + " is outside the British National Grid area (easting 0-700000, northing 0-1300000).");
+        if (x < BNG.minE || x > BNG.maxE) err.field = xField;
+        else err.field = yField;
+        throw err;
+      }
+      return bngToWgs84(x, y);
+    }
+    if (y < -90 || y > 90 || x < -180 || x > 180) {
+      const err = new Error(where + " is outside WGS84 bounds.");
+      if (x < -180 || x > 180) err.field = xField;
+      else err.field = yField;
+      throw err;
+    }
+    return [x, y];
   }
 
   function csvToGeoJSON(text) {
@@ -500,21 +532,14 @@
 
     const features = rows.map(function (row, rowIndex) {
       const where = "Row " + (rowIndex + 2);
-      const x = exactCoordinate(row[xi], where + (grid ? " easting" : " longitude"));
-      const y = exactCoordinate(row[yi], where + (grid ? " northing" : " latitude"));
-      let coordinates;
-      if (grid) {
-        if (!inBng(x, y)) throw new Error(where + " is outside the British National Grid area (easting 0–700000, northing 0–1300000).");
-        coordinates = bngToWgs84(x, y);
-      } else {
-        if (y < -90 || y > 90 || x < -180 || x > 180) throw new Error(where + " is outside WGS84 bounds.");
-        coordinates = [x, y];
-      }
+      const coordinates = parseCoordinatePair(row[xi], row[yi], grid ? "bng" : "wgs84", where, fields[xi], fields[yi]);
       const properties = {};
       fields.forEach(function (field, fieldIndex) { properties[field] = row[fieldIndex]; });
       return { type: "Feature", geometry: { type: "Point", coordinates: coordinates }, properties: properties };
     });
     const fc = validateFeatureCollection({ type: "FeatureCollection", features: features });
+    fc.sourceFormat = "csv";
+    fc.coordFields = { crs: grid ? "bng" : "wgs84", x: fields[xi], y: fields[yi] };
     if (grid) fc.notes = ["Converted from British National Grid (EPSG:27700) easting/northing."];
     return fc;
   }
@@ -1741,6 +1766,242 @@
     });
   }
 
+  function cleanSourceFormat(raw) {
+    return raw === "csv" ? "csv" : null;
+  }
+
+  function cleanCoordFields(raw, geojson) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    if (raw.crs !== "wgs84" && raw.crs !== "bng") return null;
+    if (typeof raw.x !== "string" || typeof raw.y !== "string") return null;
+    const x = raw.x, y = raw.y;
+    if (!x || !y || x === y || x.length > LIMITS.propertyString || y.length > LIMITS.propertyString) return null;
+    if (FORBIDDEN_PROPERTY_NAMES.indexOf(x) >= 0 || FORBIDDEN_PROPERTY_NAMES.indexOf(y) >= 0) return null;
+    if (geojson) {
+      const features = Array.isArray(geojson.features) ? geojson.features : [];
+      if (!features.length || !features.every(function (f) { return f && f.geometry && f.geometry.type === "Point"; })) return null;
+      const fields = Array.isArray(geojson.fields) ? geojson.fields : null;
+      if (fields && (fields.indexOf(x) < 0 || fields.indexOf(y) < 0)) return null;
+    }
+    return { crs: raw.crs, x: x, y: y };
+  }
+
+  function cloneJsonValue(value) {
+    if (value === null || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(cloneJsonValue);
+    const out = {};
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) out[keys[i]] = cloneJsonValue(value[keys[i]]);
+    return out;
+  }
+
+  function cloneFeature(feature) {
+    const out = {
+      type: "Feature",
+      geometry: cloneJsonValue(feature.geometry),
+      properties: cloneJsonValue(feature.properties || {})
+    };
+    if (Object.prototype.hasOwnProperty.call(feature, "id") && feature.id != null) out.id = feature.id;
+    return out;
+  }
+
+  function inferFieldKind(features, field, currentValue, sourceFormat) {
+    if (sourceFormat === "csv") return "string";
+    if (currentValue !== null && currentValue !== undefined) {
+      if (typeof currentValue === "object") return "readonly";
+      if (typeof currentValue === "number") return "number";
+      if (typeof currentValue === "boolean") return "boolean";
+      return "string";
+    }
+    let seen = null;
+    const limit = Math.min(Array.isArray(features) ? features.length : 0, 500);
+    for (let i = 0; i < limit; i++) {
+      const props = features[i] && features[i].properties;
+      if (!props || !Object.prototype.hasOwnProperty.call(props, field)) continue;
+      const v = props[field];
+      if (v === null || v === undefined) continue;
+      const kind = typeof v === "object" ? "readonly" : (typeof v === "number" ? "number" : (typeof v === "boolean" ? "boolean" : "string"));
+      if (seen === null) seen = kind;
+      else if (seen !== kind) return "string";
+    }
+    return seen || "string";
+  }
+
+  function coerceEditValue(rawText, kind, originalValue, fieldName) {
+    const text = rawText == null ? "" : String(rawText);
+    if (text.length > LIMITS.propertyString) {
+      const err = new Error("Field \"" + fieldName + "\" exceeds the 100,000 character limit.");
+      err.field = fieldName;
+      throw err;
+    }
+    if (kind === "readonly") return originalValue;
+    if (kind === "string") return text;
+    if (kind === "number") {
+      const trimmed = text.trim();
+      if (trimmed === "") return null;
+      if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+        const err = new Error("Field \"" + fieldName + "\" must be a finite number or blank.");
+        err.field = fieldName;
+        throw err;
+      }
+      const n = Number(trimmed);
+      if (!Number.isFinite(n)) {
+        const err = new Error("Field \"" + fieldName + "\" must be a finite number.");
+        err.field = fieldName;
+        throw err;
+      }
+      return n;
+    }
+    if (kind === "boolean") {
+      const trimmed = text.trim().toLowerCase();
+      if (trimmed === "") return null;
+      if (trimmed === "true") return true;
+      if (trimmed === "false") return false;
+      const err = new Error("Field \"" + fieldName + "\" must be true, false or blank.");
+      err.field = fieldName;
+      throw err;
+    }
+    return text;
+  }
+
+  function valuesEqual(a, b) {
+    if (a === b) return true;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  function createCsvRecord(ds, values) {
+    const pair = ds.sourceFormat === "csv" && cleanCoordFields(ds.coordFields, ds);
+    if (!pair) throw new Error("Adding a row requires CSV, TSV or TXT data with mapped coordinates.");
+    if ((ds.features.length + 1) * ds.fields.length > LIMITS.cells) throw new Error("CSV would exceed the 10,000,000 cell limit.");
+    const fields = new Set(ds.fields);
+    for (const field of Object.keys(values)) {
+      if (!fields.has(field)) throw new Error("Unknown CSV field: " + field);
+    }
+    const properties = {};
+    for (const field of fields) {
+      const raw = Object.prototype.hasOwnProperty.call(values, field) ? values[field] : "";
+      properties[field] = coerceEditValue(raw, "string", undefined, field);
+    }
+    const coordinates = parseCoordinatePair(properties[pair.x], properties[pair.y], pair.crs,
+      "Row " + (ds.features.length + 1), pair.x, pair.y);
+    return { type: "Feature", geometry: { type: "Point", coordinates: coordinates }, properties: properties };
+  }
+
+  // Infer missing values once per batch. Mixed columns keep the individual
+  // cell types, so a failed conversion aborts the whole update.
+  function bulkValueConverter(ds, field, raw) {
+    if (!field || FORBIDDEN_PROPERTY_NAMES.includes(field) || !ds.fields.includes(field)) {
+      throw new Error("Choose an existing attribute.");
+    }
+    const pair = ds.sourceFormat === "csv" && ds.coordFields;
+    if (pair && (field === pair.x || field === pair.y)) throw new Error("Coordinate fields require a single row edit.");
+    const fallback = inferFieldKind(ds.features, field, undefined, ds.sourceFormat);
+    const converted = new Map();
+    return function (value) {
+      const kind = value == null ? fallback : inferFieldKind(ds.features, field, value, ds.sourceFormat);
+      if (kind === "readonly" || (value !== null && typeof value === "object")) {
+        throw new Error("Nested values are read-only. Choose another attribute.");
+      }
+      if (ds.sourceFormat !== "csv" && value == null && raw === "") return value;
+      if (!converted.has(kind)) converted.set(kind, coerceEditValue(raw, kind, value, field));
+      return converted.get(kind);
+    };
+  }
+
+  /* Validate and prepare a single-feature edit without mutating the existing
+     dataset. Preserves CSV text (including leading zeros) and coordinate
+     mapping, keeps primitive types for other formats, rejects unsafe keys and
+     enforces all dataset and workspace limits. */
+  function prepareRecordEdit(dataset, index, edits, otherCollections) {
+    if (!dataset || !Array.isArray(dataset.features)) throw new Error("Dataset is unavailable.");
+    if (!Number.isInteger(index) || index < 0 || index >= dataset.features.length) throw new Error("Row index is out of range.");
+    const features = dataset.features;
+    const oldFeature = features[index];
+    const oldProps = oldFeature.properties || {};
+    const sourceFormat = cleanSourceFormat(dataset.sourceFormat);
+    const entries = Array.isArray(edits)
+      ? edits
+      : (edits && typeof edits === "object"
+        ? Object.keys(edits).map(function (k) { return { field: k, value: edits[k] }; })
+        : []);
+    const nextProps = cloneJsonValue(oldProps);
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry || typeof entry.field !== "string" || !entry.field) throw new Error("Field name must be a non-empty string.");
+      const field = entry.field;
+      if (FORBIDDEN_PROPERTY_NAMES.indexOf(field) >= 0) throw new Error("Rejected unsafe property name: " + field);
+      if (field.length > LIMITS.propertyString) throw new Error("A property name is too long.");
+      const hasOwn = Object.prototype.hasOwnProperty.call(oldProps, field);
+      const origVal = hasOwn ? oldProps[field] : undefined;
+      const kind = inferFieldKind(features, field, origVal, sourceFormat);
+      if (kind === "readonly") {
+        if (!valuesEqual(entry.value, origVal)) {
+          const err = new Error("Nested field \"" + field + "\" cannot be edited directly.");
+          err.field = field;
+          throw err;
+        }
+        continue;
+      }
+      if (sourceFormat === "csv") {
+        const text = entry.value == null ? "" : String(entry.value);
+        if (text.length > LIMITS.propertyString) {
+          const err = new Error("Field \"" + field + "\" exceeds the 100,000 character limit.");
+          err.field = field;
+          throw err;
+        }
+        nextProps[field] = text;
+      } else if (typeof entry.value === "string") {
+        if (!hasOwn && entry.value === "") continue;
+        if (origVal === null && entry.value === "") nextProps[field] = null;
+        else nextProps[field] = coerceEditValue(entry.value, kind, origVal, field);
+      } else {
+        nextProps[field] = entry.value === undefined ? null : entry.value;
+      }
+    }
+    if (Object.keys(nextProps).length > LIMITS.propertiesPerFeature) {
+      throw new Error("A feature cannot have more than " + LIMITS.propertiesPerFeature + " properties.");
+    }
+    let nextGeom = oldFeature.geometry;
+    let moved = false;
+    const coordFields = sourceFormat === "csv"
+      ? cleanCoordFields(dataset.coordFields, { features: features, fields: dataset.fields })
+      : null;
+    if (coordFields && oldFeature.geometry && oldFeature.geometry.type === "Point") {
+      const xRaw = Object.prototype.hasOwnProperty.call(nextProps, coordFields.x) ? nextProps[coordFields.x] : "";
+      const yRaw = Object.prototype.hasOwnProperty.call(nextProps, coordFields.y) ? nextProps[coordFields.y] : "";
+      const coords = parseCoordinatePair(xRaw, yRaw, coordFields.crs, "Row " + (index + 1), coordFields.x, coordFields.y);
+      if (coords[0] !== oldFeature.geometry.coordinates[0] || coords[1] !== oldFeature.geometry.coordinates[1]) {
+        moved = true;
+        nextGeom = { type: "Point", coordinates: coords };
+      }
+    }
+    const oldKeys = Object.keys(oldProps), nextKeys = Object.keys(nextProps);
+    let propsChanged = oldKeys.length !== nextKeys.length;
+    if (!propsChanged) {
+      for (let i = 0; i < nextKeys.length; i++) {
+        const k = nextKeys[i];
+        if (!Object.prototype.hasOwnProperty.call(oldProps, k) || !valuesEqual(oldProps[k], nextProps[k])) {
+          propsChanged = true;
+          break;
+        }
+      }
+    }
+    const nextFeature = { type: "Feature", geometry: nextGeom, properties: nextProps };
+    if (Object.prototype.hasOwnProperty.call(oldFeature, "id") && oldFeature.id != null) nextFeature.id = oldFeature.id;
+    const nextFeatures = features.slice();
+    nextFeatures[index] = nextFeature;
+    const nextGeojson = validateFeatureCollection({ type: "FeatureCollection", features: nextFeatures });
+    if (Array.isArray(otherCollections)) checkWorkspace(otherCollections.concat([nextGeojson]));
+    return {
+      changed: moved || propsChanged,
+      moved: moved,
+      feature: nextGeojson.features[index],
+      geojson: nextGeojson,
+      coordFields: coordFields
+    };
+  }
+
   function parseProfile(data) {
     const wimp = data.__sdv_profile === true;
     if (!wimp && data.version !== PROFILE_VERSION) throw new Error("This profile was saved by a newer OmaMap (format " + String(data.version).slice(0, 10) + ").");
@@ -1756,10 +2017,15 @@
       let geojson;
       try { geojson = validateFeatureCollection(ds.geojson); }
       catch (e) { throw new Error("Profile dataset “" + name + "”: " + safeMessage(e)); }
-      datasets.push({ name: name, geojson: geojson, visible: ds.visible !== false,
+      const sourceFormat = wimp ? null : cleanSourceFormat(ds.sourceFormat);
+      const coordFields = sourceFormat === "csv" ? cleanCoordFields(ds.coordFields, geojson) : null;
+      const item = { name: name, geojson: geojson, visible: ds.visible !== false,
         slot: Number.isSafeInteger(ds.slot) && ds.slot >= 0 && ds.slot <= 1000000 ? ds.slot : i,
-        style: wimp ? wimpStyle(ds) : cleanStyle(ds.style), warnings: cleanWarnings(ds.warnings) });
-      checkWorkspace(datasets.map(function (item) { return item.geojson; }));
+        style: wimp ? wimpStyle(ds) : cleanStyle(ds.style), warnings: cleanWarnings(ds.warnings) };
+      if (sourceFormat) item.sourceFormat = sourceFormat;
+      if (coordFields) item.coordFields = coordFields;
+      datasets.push(item);
+      checkWorkspace(datasets.map(function (entry) { return entry.geojson; }));
     });
     let view = null;
     const v = wimp ? (data.map && Array.isArray(data.map.center) ? { lat: data.map.center[0], lng: data.map.center[1], zoom: data.map.zoom } : null) : data.view;
@@ -1817,11 +2083,14 @@
     return new Blob(chunks, { type: "application/x-omamap-profile" });
   }
 
-  // Conversion notes travel with the dataset and show in the dataset list.
+  // Conversion notes and CSV coordinate metadata travel with the dataset.
   function withNotes(name, fc) {
     const notes = fc.notes || [];
     delete fc.notes;
-    return { name: name, geojson: fc, warnings: notes };
+    const out = { name: name, geojson: fc, warnings: notes };
+    if (fc.sourceFormat) { out.sourceFormat = fc.sourceFormat; delete fc.sourceFormat; }
+    if (fc.coordFields) { out.coordFields = fc.coordFields; delete fc.coordFields; }
+    return out;
   }
 
   /* Parse one file's bytes into datasets or a profile. The page supplies a
@@ -1832,6 +2101,20 @@
     if (ext === "zip" || ext === "kmz") return zipToDatasets(buffer, name, runXml);
     if (buffer.byteLength > LIMITS.fileBytes) throw new Error("File is too large (limit " + Math.round(LIMITS.fileBytes / 1048576) + " MiB).");
     const text = decodeText(new Uint8Array(buffer));
+    if (ext === "gpkg") {
+      if (!text.startsWith("{")) throw new Error("Use the OmaMap desktop file picker to open a GeoPackage.");
+      const data = parseJson(text);
+      if (typeof data.error === "string") throw new Error(data.error);
+      if (!Array.isArray(data.layers) || !data.layers.length || data.layers.length > LIMITS.layersPerFile)
+        throw new Error("Invalid GeoPackage layer list.");
+      const layers = data.layers.map(function (layer) {
+        if (!layer || layer.type !== "FeatureCollection" || typeof layer.name !== "string" || !layer.name)
+          throw new Error("Invalid GeoPackage layer.");
+        return withNotes(layer.name, geoJsonFromData(layer));
+      });
+      checkWorkspace(layers.map(function (layer) { return layer.geojson; }));
+      return layers;
+    }
     if (ext === "csv" || ext === "tsv" || ext === "txt") return [withNotes(display, csvToGeoJSON(text))];
     if (ext === "omamap" || ext === "json" || ext === "geojson") {
       const data = parseJson(text);
@@ -1882,6 +2165,14 @@
     xmlToGeoJSONSteps: xmlToGeoJSONSteps,
     inspectZipMetadata: inspectZipMetadata,
     bngToWgs84: bngToWgs84,
+    parseCoordinatePair: parseCoordinatePair,
+    cleanSourceFormat: cleanSourceFormat,
+    cleanCoordFields: cleanCoordFields,
+    cloneFeature: cloneFeature,
+    inferFieldKind: inferFieldKind,
+    createCsvRecord: createCsvRecord,
+    bulkValueConverter: bulkValueConverter,
+    prepareRecordEdit: prepareRecordEdit,
     PROFILE_VERSION: PROFILE_VERSION,
     checkWorkspace: checkWorkspace,
     profileBlob: profileBlob,

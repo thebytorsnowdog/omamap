@@ -8,6 +8,7 @@
 
 const MAX_DATASETS = 50;
 const MAX_FILES_PER_DROP = 100;
+const MAX_UNDO_STEPS = 50;
 // Before 0.4.0-2, profiles could write omamap.basemap. Only choices made
 // through the basemap controls are written to the new key.
 const STORAGE_KEYS = { basemap: "omamap.tileBasemap", view: "omamap.view" };
@@ -344,6 +345,8 @@ function* prepareDataset(parsed, base) {
     }
   }
   const spatial = yield* SpatialIndex.steps(geojson.features);
+  const sourceFormat = OmaParse.cleanSourceFormat ? OmaParse.cleanSourceFormat(parsed.sourceFormat) : null;
+  const coordFields = sourceFormat === "csv" && OmaParse.cleanCoordFields ? OmaParse.cleanCoordFields(parsed.coordFields, geojson) : null;
   const ds = {
     id: "ds-" + (STATE.nextId++),
     name: String(parsed.name || "Untitled").slice(0, 200),
@@ -357,7 +360,10 @@ function* prepareDataset(parsed, base) {
     featureCount: geojson.features.length,
     geomTypes: geometrySummary(geojson),
     visible: parsed.visible !== false,
-    warnings: parsed.warnings || []
+    warnings: parsed.warnings || [],
+    sourceFormat: sourceFormat,
+    coordFields: coordFields,
+    undoStack: []
   };
   ds.style = defaultStyle(ds);
   if (parsed.style) yield* applySavedStyle(ds, parsed.style);
@@ -386,6 +392,194 @@ function restack() {
   // Canvas draw order follows add order; re-raise everything above a re-shown layer.
   STATE.datasets.forEach(function (ds) { if (ds.visible) ds.layer.bringToFront(); });
   highlightSelection();
+}
+
+function serializeDatasetStyle(ds) {
+  const st = ds.style, bf = st.byField;
+  return {
+    colour: st.colour, fillOpacity: st.fillOpacity, weight: st.weight, radius: st.radius, outline: st.outline,
+    byField: bf ? (bf.hidden && bf.hidden.size
+      ? { field: bf.field, mode: bf.mode, reverse: bf.reverse, hidden: Array.from(bf.hidden) }
+      : { field: bf.field, mode: bf.mode, reverse: bf.reverse }) : null
+  };
+}
+
+function commitDatasetUpdate(ds, nextGeojson, moved, index) {
+  if (STATE.datasets.indexOf(ds) < 0) throw new Error("Dataset is no longer open.");
+  if (moved) {
+    const others = STATE.datasets.filter(function (d) { return d !== ds; });
+    const hiddenSnap = ds.style.byField ? snapshotHiddenClasses(ds.style.byField) : null;
+    const savedNextId = STATE.nextId;
+    let rebuilt;
+    try {
+      const job = prepareDataset({
+        name: ds.name,
+        geojson: nextGeojson,
+        warnings: ds.warnings,
+        style: serializeDatasetStyle(ds),
+        visible: ds.visible,
+        slot: ds.slot,
+        sourceFormat: ds.sourceFormat,
+        coordFields: ds.coordFields
+      }, others);
+      let step;
+      do { step = job.next(); } while (!step.done);
+      rebuilt = step.value;
+    } finally {
+      STATE.nextId = savedNextId;
+    }
+    if (hiddenSnap && rebuilt.style.byField) {
+      rebuilt.style.byField.hidden = new Set();
+      restoreHiddenClasses(rebuilt.style.byField, hiddenSnap);
+      applyDatasetStyle(rebuilt);
+    }
+    // A splice can retarget a hit to a different feature at the same index.
+    if (ds.features.length !== rebuilt.features.length &&
+        STATE.hits.some(h => h.ds === ds && h.layer._omaIndex >= index)) clearSelection();
+    const oldLayer = ds.layer;
+    ds.layer = rebuilt.layer;
+    ds.features = rebuilt.features;
+    ds.geojson = rebuilt.geojson;
+    ds.fields = rebuilt.fields;
+    ds.spatial = rebuilt.spatial;
+    ds.layers = rebuilt.layers;
+    ds.featureCount = rebuilt.featureCount;
+    ds.geomTypes = rebuilt.geomTypes;
+    ds.style = rebuilt.style;
+    ds.classOf = rebuilt.classOf;
+    ds.rowText = null;
+    ds.rowTextBytes = 0;
+    if (typeof oldLayer.dispose === "function") oldLayer.dispose();
+    else STATE.map.removeLayer(oldLayer);
+    STATE.hits.forEach(function (h) {
+      if (h.ds === ds) h.layer = ds.layers[h.layer._omaIndex];
+    });
+    if (ds.visible) {
+      ds.layer.addTo(STATE.map);
+      restack();
+    }
+  } else {
+    OmaParse.checkWorkspace(STATE.datasets.map(d => d === ds ? nextGeojson : d.geojson));
+    ds.geojson = nextGeojson;
+    ds.features = nextGeojson.features;
+    ds.fields = nextGeojson.fields;
+    ds.featureCount = ds.features.length;
+    for (let i = 0; i < ds.layers.length; i++) ds.layers[i].feature = ds.features[i];
+    ds.rowText = null;
+    ds.rowTextBytes = 0;
+    if (ds.style.byField) {
+      refreshColourBy(ds);
+      applyDatasetStyle(ds);
+    }
+  }
+  pruneHiddenSelection();
+  if (currentHit()) {
+    highlightSelection();
+    renderInspector();
+  }
+  renderLayerList();
+  renderLegend();
+}
+
+// Each entry describes the inverse change. Publish only after validation
+// and (for structural changes) successful preparation of the new layers.
+function commitRecordChange(ds, geojson, entry) {
+  commitDatasetUpdate(ds, geojson, entry.moved, entry.index);
+  ds.undoStack.push(entry);
+  if (ds.undoStack.length > MAX_UNDO_STEPS) ds.undoStack.shift();
+  Table.onDatasetEdited(ds, entry.index);
+}
+
+function editDatasetRecord(ds, index, edits) {
+  const prepared = OmaParse.prepareRecordEdit(ds, index, edits);
+  if (prepared.changed) {
+    commitRecordChange(ds, prepared.geojson, { kind: "replace", index, moved: prepared.moved, previous: ds.features[index] });
+  }
+  return { changed: prepared.changed, moved: prepared.moved };
+}
+
+function checkRecordIndex(ds, index) {
+  if (!Number.isInteger(index) || index < 0 || index >= ds.features.length) throw new Error("Row index is out of range.");
+}
+
+function validateRecords(features) {
+  return OmaParse.validateFeatureCollection({ type: "FeatureCollection", features });
+}
+
+function addDatasetRecord(ds, values) {
+  const index = ds.features.length;
+  const feature = OmaParse.createCsvRecord(ds, values);
+  commitRecordChange(ds, validateRecords(ds.features.concat(feature)), { kind: "add", index, moved: true });
+  return index;
+}
+
+function deleteDatasetRecord(ds, index) {
+  checkRecordIndex(ds, index);
+  if (ds.features.length === 1) throw new Error("Cannot delete the last row. Remove the dataset instead.");
+  const features = ds.features.slice();
+  const [previous] = features.splice(index, 1);
+  commitRecordChange(ds, validateRecords(features), { kind: "delete", index, previous, moved: true });
+}
+
+function commitGeometryEdit(ds, index, geometry) {
+  if (ds.sourceFormat === "csv") throw new Error("Use the CSV coordinate fields to edit this point.");
+  const adding = index === null;
+  if (adding) index = ds.features.length;
+  else checkRecordIndex(ds, index);
+  const features = ds.features.slice();
+  const previous = features[index];
+  features[index] = adding ? { type: "Feature", properties: {}, geometry } : { ...previous, geometry };
+  if (adding && ds.features.length && ds.features.every(f => Number.isSafeInteger(f.id))) {
+    // GeoPackage needs an ID on every row. Fill the first gap even if the largest ID is already at the safe limit.
+    const used = new Set();
+    for (const feature of ds.features) used.add(feature.id);
+    let id = 1;
+    while (used.has(id)) id++;
+    features[index].id = id;
+  }
+  const geojson = validateRecords(features);
+  // Detach the validated coordinates from the caller's editable arrays.
+  geojson.features[index].geometry = structuredClone(geojson.features[index].geometry);
+  commitRecordChange(ds, geojson, { kind: adding ? "add" : "replace", index, previous, moved: true });
+  return index;
+}
+
+function bulkUpdateDatasetRecords(ds, indices, field, value) {
+  const convert = OmaParse.bulkValueConverter(ds, field, value);
+  const features = ds.features.slice();
+  const previous = new Map();
+  for (const index of indices) {
+    checkRecordIndex(ds, index);
+    const feature = ds.features[index];
+    const old = propOf(feature.properties, field);
+    const next = convert(old);
+    if (next === old) continue;
+    previous.set(index, old);
+    features[index] = { ...feature, properties: { ...feature.properties, [field]: next } };
+  }
+  if (previous.size) commitRecordChange(ds, validateRecords(features), { kind: "bulk", field, previous, moved: false });
+  return previous.size;
+}
+
+function undoDatasetEdit(ds) {
+  if (!ds || !Array.isArray(ds.undoStack) || !ds.undoStack.length) return null;
+  const entry = ds.undoStack[ds.undoStack.length - 1];
+  const features = ds.features.slice();
+  const { kind, index, previous, moved } = entry;
+  if (kind === "add") features.splice(index, 1);
+  else if (kind === "delete") features.splice(index, 0, previous);
+  else if (kind === "bulk") {
+    for (const [i, value] of previous) {
+      const properties = { ...features[i].properties };
+      if (value === undefined) delete properties[entry.field];
+      else properties[entry.field] = value;
+      features[i] = { ...features[i], properties };
+    }
+  } else features[index] = previous;
+  commitDatasetUpdate(ds, validateRecords(features), moved, index);
+  ds.undoStack.pop();
+  Table.onDatasetEdited(ds, index);
+  return { kind, index, moved };
 }
 
 function toggleVisible(id) {
@@ -596,6 +790,7 @@ function identify(layerPoint) {
 }
 
 function onMapClick(e) {
+  if (typeof Drawing !== "undefined" && Drawing.mapClick(e)) return;
   const hits = identify(e.layerPoint);
   if (!hits.length) { clearSelection(); return; }
   clearHighlight();
@@ -1090,20 +1285,17 @@ function buildProfile() {
     view: { lat: c.lat, lng: c.lng, zoom: STATE.map.getZoom() },
     basemap: STATE.basemapPref,
     datasets: STATE.datasets.map(function (ds) {
-      const st = ds.style, bf = st.byField;
-      return {
+      const entry = {
         name: ds.name,
         visible: ds.visible,
         slot: ds.slot,
         warnings: ds.warnings.slice(0, 20),
-        style: {
-          colour: st.colour, fillOpacity: st.fillOpacity, weight: st.weight, radius: st.radius, outline: st.outline,
-          byField: bf ? (bf.hidden && bf.hidden.size
-            ? { field: bf.field, mode: bf.mode, reverse: bf.reverse, hidden: Array.from(bf.hidden) }
-            : { field: bf.field, mode: bf.mode, reverse: bf.reverse }) : null
-        },
+        style: serializeDatasetStyle(ds),
         geojson: { type: "FeatureCollection", features: ds.features }
       };
+      if (ds.sourceFormat) entry.sourceFormat = ds.sourceFormat;
+      if (ds.coordFields) entry.coordFields = { crs: ds.coordFields.crs, x: ds.coordFields.x, y: ds.coordFields.y };
+      return entry;
     })
   };
 }
@@ -1143,7 +1335,8 @@ async function restoreProfile(profile) {
     for (let i = 0; i < profile.datasets.length; i++) {
       const saved = profile.datasets[i];
       const ds = await runSliced(prepareDataset({ name: saved.name, geojson: saved.geojson, warnings: saved.warnings,
-        style: saved.style, visible: saved.visible, slot: Number.isInteger(saved.slot) && saved.slot >= 0 ? saved.slot : i }, staged));
+        style: saved.style, visible: saved.visible, slot: Number.isInteger(saved.slot) && saved.slot >= 0 ? saved.slot : i,
+        sourceFormat: saved.sourceFormat, coordFields: saved.coordFields }, staged));
       staged.push(ds);
     }
   } catch (error) {
@@ -1242,7 +1435,13 @@ function isTyping(e) {
 
 function wireKeys() {
   document.addEventListener("keydown", function (e) {
+    if (typeof Drawing !== "undefined" && Drawing.keyDown(e)) return;
     if (e.key === "Escape") {
+      if (typeof Table !== "undefined" && Table.isEditing && Table.isEditing()) {
+        e.preventDefault();
+        Table.cancelEdit();
+        return;
+      }
       if (isTyping(e)) {
         const target = e.target;
         if (target.tagName === "TEXTAREA" || (target.tagName === "INPUT" && /^(text|search)$/.test(target.type))) {
@@ -1259,6 +1458,11 @@ function wireKeys() {
     if (isTyping(e) || e.ctrlKey || e.altKey || e.metaKey) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") { e.preventDefault(); el("file-input").click(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveProfile(); }
+      if (!isTyping(e) && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" &&
+          typeof Table !== "undefined" && Table.isOpen && Table.isOpen() && Table.canUndo && Table.canUndo()) {
+        e.preventDefault();
+        Table.undoEdit();
+      }
       return;
     }
     const k = e.key;
@@ -1318,6 +1522,7 @@ function boot() {
   wireDragDrop();
   wireKeys();
   Table.wire();
+  if (typeof Drawing !== "undefined") Drawing.wire();
   el("btn-open").addEventListener("click", function () { el("file-input").click(); });
   el("btn-save").addEventListener("click", saveProfile);
   el("loading-cancel").addEventListener("click", function () { cancelledLoad = true; Parser.cancel(); });

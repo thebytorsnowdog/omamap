@@ -9,6 +9,7 @@
 <title>OmaMap</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="drawing.css">
 </head>
 <body>
 <div class="app">
@@ -24,12 +25,27 @@
       <div class="section-head">
         <h2>Datasets</h2>
         <span class="head-actions">
-          <button type="button" class="btn" id="btn-save" title="Save profile: datasets, styles and view (Ctrl+S)" disabled>Save</button>
+          <button type="button" class="btn" id="btn-save" title="Save profile: datasets, edits, styles and view (Ctrl+S)" disabled>Save</button>
           <button type="button" class="btn" id="btn-open" title="Open data files or a profile (O)">+ Open</button>
         </span>
       </div>
       <input id="file-input" class="sr-only" type="file" multiple
-             accept=".geojson,.json,.kml,.kmz,.gpx,.zip,.csv,.tsv,.txt,.shp,.dbf,.prj,.cpg,.omamap" aria-label="Choose data files">
+             accept=".gpkg,.geojson,.json,.kml,.kmz,.gpx,.zip,.csv,.tsv,.txt,.shp,.dbf,.prj,.cpg,.omamap" aria-label="Choose data files">
+      <section id="drawing" aria-label="Drawing">
+        <label>Draw in <select id="draw-layer"></select></label>
+        <div id="draw-tools">
+          <button type="button" class="btn" data-draw="Point">Point</button>
+          <button type="button" class="btn" data-draw="LineString">Line</button>
+          <button type="button" class="btn" data-draw="Polygon">Polygon</button>
+          <button type="button" class="btn" id="draw-reshape">Reshape</button>
+        </div>
+        <div id="draw-actions" hidden>
+          <button type="button" class="btn" id="draw-finish">Finish</button>
+          <button type="button" class="btn" id="draw-undo" title="Undo last vertex (Ctrl+Z)">Undo vertex</button>
+          <button type="button" class="btn" id="draw-cancel" title="Cancel drawing (Esc)">Cancel</button>
+        </div>
+        <div id="draw-hint" role="status"></div>
+      </section>
       <div id="layer-list" class="layer-list"></div>
       <button type="button" class="empty" id="layer-empty">
         <span class="empty-title">No datasets yet</span>
@@ -77,11 +93,23 @@
           <label class="tp-check"><input type="checkbox" id="tp-inview"> In view only</label>
           <span class="tp-count" id="tp-count"></span>
           <span class="spacer"></span>
-          <span class="tp-hint">click a row to select · double-click to zoom · ↑↓ to step</span>
-          <button type="button" class="btn subtle" id="tp-export-csv" title="Export matching rows as CSV" disabled>CSV</button>
-          <button type="button" class="btn subtle" id="tp-export-geojson" title="Export matching rows as GeoJSON" disabled>GeoJSON</button>
+          <span class="tp-hint">click to select · double-click to zoom · E to edit · ↑↓ to step</span>
+          <button type="button" class="btn subtle" id="tp-edit" title="Select a row to edit (E)" aria-controls="tp-editor" aria-expanded="false" disabled>Edit</button>
+          <button type="button" class="btn subtle" id="tp-undo" title="Undo last record edit (Ctrl+Z)" disabled>Undo</button>
+          <button type="button" class="btn subtle" id="tp-export-csv" title="Export currently filtered rows as CSV" disabled>CSV</button>
+          <button type="button" class="btn subtle" id="tp-export-geojson" title="Export currently filtered rows as GeoJSON" disabled>GeoJSON</button>
+          <button type="button" class="btn" id="tp-records" popovertarget="tp-actions">Records ▴</button>
+          <div id="tp-actions" popover>
+            <button type="button" class="btn" id="tp-add">Add row</button>
+            <button type="button" class="btn danger" id="tp-delete" aria-describedby="tp-delete-reason">Delete selected row</button>
+            <span id="tp-delete-reason"></span>
+            <button type="button" class="btn" id="tp-all">Select all matches</button>
+            <button type="button" class="btn" id="tp-clear">Clear checks</button>
+            <button type="button" class="btn" id="tp-bulk">Bulk update</button>
+          </div>
           <button type="button" class="icon-btn" id="tp-close" aria-label="Close table (T)" title="Close table (T)">×</button>
         </div>
+        <div class="tp-editor" id="tp-editor" role="region" aria-label="Edit record" hidden></div>
         <div class="tp-scroll" id="tp-scroll" tabindex="0">
           <div class="tp-header" id="tp-header"></div>
           <div class="tp-body" id="tp-body"></div>
@@ -109,5 +137,6 @@
 <script src="style.js"></script>
 <script src="table.js"></script>
 <script src="app.js"></script>
+<script src="drawing.js"></script>
 </body>
 </html>

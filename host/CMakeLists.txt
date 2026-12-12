@@ -12,7 +12,15 @@ include(GNUInstallDirs)
 # the (possibly temporary, possibly shared) directory it was built in.
 option(OMAMAP_DEV_CORE "Let a binary in its build directory load the checkout's core" ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network WebEngineCore WebEngineWidgets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Concurrent Gui Widgets Network WebEngineCore WebEngineWidgets)
+find_package(SQLite3 3.38 REQUIRED)
+
+add_library(gpkg STATIC gpkg.cpp gpkg.h)
+if(NOT TARGET SQLite3::SQLite3)
+  add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+endif()
+target_link_libraries(gpkg PUBLIC Qt6::Core SQLite3::SQLite3)
+target_include_directories(gpkg PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(omamap
   main.cpp
@@ -37,10 +45,13 @@ if(OMAMAP_DEV_CORE)
     OMAMAP_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 target_link_libraries(omamap PRIVATE
-  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::WebEngineCore Qt6::WebEngineWidgets)
+  gpkg Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::WebEngineCore Qt6::WebEngineWidgets)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(gpkg-test ../tests/gpkg.cpp)
+  target_link_libraries(gpkg-test PRIVATE gpkg)
+  add_test(NAME gpkg-roundtrip COMMAND gpkg-test)
   add_executable(profile-save-test ../tests/profile-save.cpp profile_save.cpp)
   target_include_directories(profile-save-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(profile-save-test PRIVATE Qt6::Core)

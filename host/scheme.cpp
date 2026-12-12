@@ -1,6 +1,10 @@
 #include "scheme.h"
 
 #include "regular_file.h"
+#include "gpkg.h"
+
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <QBuffer>
 #include <QByteArray>
@@ -197,7 +201,36 @@ void SchemeHandler::requestStarted(QWebEngineUrlRequestJob *job)
         }
         // Single use: the page reads each opened file once, so a URL that
         // leaked (a log, a crash report, a later page) is worth nothing.
+        const auto source = target->file.path;
         m_files.remove(token);
+        if (QFileInfo(source).suffix().compare("gpkg", Qt::CaseInsensitive) == 0) {
+            // Never give SQLite a filesystem path or let it read a journal.
+            // Reject potentially incomplete snapshots instead.
+            QByteArray image;
+            const auto base = QFileInfo(source).canonicalFilePath();
+            const bool standalone = !base.isEmpty() && !QFileInfo::exists(base + "-wal")
+                && !QFileInfo::exists(base + "-journal") && !QFileInfo::exists(base + "-shm");
+            if (standalone && file->size() <= Gpkg::MaxBytes) image = file->read(file->size());
+            if (image.size() != file->size()) image.clear();
+            file->close();
+            auto *watcher = new QFutureWatcher<QByteArray>(job);
+            connect(watcher, &QFutureWatcher<QByteArray>::finished, job, [job, watcher] {
+                auto *buffer = new QBuffer(job);
+                buffer->setData(watcher->result());
+                buffer->open(QIODevice::ReadOnly);
+                job->setAdditionalResponseHeaders({
+                    {"Content-Security-Policy", "sandbox; default-src 'none'"},
+                    {"X-Content-Type-Options", "nosniff"},
+                    {"Content-Length", QByteArray::number(buffer->size())},
+                });
+                job->reply("application/octet-stream", buffer);
+            });
+            watcher->setFuture(QtConcurrent::run([image = std::move(image), standalone]() mutable {
+                if (!standalone) return QByteArray(R"({"error":"Close the writer and save a standalone GeoPackage without journal files."})");
+                return Gpkg::importLayers(std::move(image));
+            }));
+            return;
+        }
         // Data, never a document: if anything navigated here it could not run.
         job->setAdditionalResponseHeaders({
             {"Content-Security-Policy", "sandbox; default-src 'none'"},

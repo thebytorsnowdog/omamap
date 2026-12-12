@@ -1,6 +1,11 @@
 #include "window.h"
 
 #include "recent.h"
+#include "gpkg.h"
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
+#include <QDropEvent>
+#include <QMimeData>
 #include "profile_save.h"
 #include "scheme.h"
 #include "theme.h"
@@ -198,6 +203,7 @@ void Window::saveDownload(QWebEngineDownloadRequest *download)
 
     const QString suggested = QFileInfo(download->suggestedFileName()).fileName();
     const QString lowerExt = QFileInfo(suggested).suffix().toLower();
+    const QString gpkgFilter = QStringLiteral("GeoPackage, new file only (*.gpkg)");
     QString requiredExt;
     QString dialogTitle;
     QString dialogFilter;
@@ -219,8 +225,8 @@ void Window::saveDownload(QWebEngineDownloadRequest *download)
         stageName = QStringLiteral("export.csv");
     } else if (lowerExt == QLatin1String("geojson")) {
         requiredExt = QStringLiteral(".geojson");
-        dialogTitle = QStringLiteral("Export GeoJSON");
-        dialogFilter = QStringLiteral("GeoJSON files (*.geojson)");
+        dialogTitle = QStringLiteral("Export GeoJSON or GeoPackage");
+        dialogFilter = QStringLiteral("GeoJSON files (*.geojson);;") + gpkgFilter;
         settingsKey = QStringLiteral("exports/lastDir");
         stageName = QStringLiteral("export.geojson");
     } else {
@@ -235,14 +241,20 @@ void Window::saveDownload(QWebEngineDownloadRequest *download)
 
     QString target = qEnvironmentVariable("OMAMAP_SAVE_PATH");   // tests: no dialog
     const bool dialog = target.isEmpty();
+    QString selected;
     if (dialog) {
-        target = QFileDialog::getSaveFileName(this, dialogTitle, QDir(dir).filePath(suggested), dialogFilter);
+        target = QFileDialog::getSaveFileName(this, dialogTitle, QDir(dir).filePath(suggested), dialogFilter, &selected);
     }
     if (target.isEmpty()) { download->cancel(); return; }
+    const bool isGpkg = lowerExt == "geojson" && (selected == gpkgFilter || target.endsWith(".gpkg", Qt::CaseInsensitive));
+    if (isGpkg) {
+        if (target.endsWith(".geojson", Qt::CaseInsensitive)) target.chop(8);
+        requiredExt = ".gpkg";
+    }
     if (!target.endsWith(requiredExt, Qt::CaseInsensitive)) {
         target += requiredExt;
         // The dialog confirmed replacing the name as typed, not this one.
-        if (dialog && QFileInfo::exists(target)
+        if (dialog && !isGpkg && QFileInfo::exists(target)
             && QMessageBox::question(this, isProfile ? QStringLiteral("Replace profile?") : QStringLiteral("Replace file?"),
                    QStringLiteral("%1 already exists. Replace it?").arg(QFileInfo(target).fileName()),
                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
@@ -251,6 +263,11 @@ void Window::saveDownload(QWebEngineDownloadRequest *download)
         }
     }
     const QFileInfo info(target);
+    if (isGpkg && (info.exists() || info.isSymLink())) {
+        download->cancel();
+        page()->runJavaScript(QStringLiteral("toast('Could not export', 'GeoPackage already exists. Choose a new name.', 'err');"));
+        return;
+    }
     settings.setValue(settingsKey, info.absolutePath());
     // Stage in a private directory on the destination filesystem. Keep any
     // existing destination file until the complete replacement is durable.
@@ -266,8 +283,24 @@ void Window::saveDownload(QWebEngineDownloadRequest *download)
     download->setDownloadDirectory(staging->path());
     download->setDownloadFileName(stageName);
     const QString path = info.absoluteFilePath();
-    connect(download, &QWebEngineDownloadRequest::isFinishedChanged, this, [this, download, path, staging, stageName, isProfile, failToast] {
+    connect(download, &QWebEngineDownloadRequest::isFinishedChanged, this, [this, download, path, staging, stageName, isProfile, isGpkg, failToast] {
         if (!download->isFinished()) return;
+        if (isGpkg && download->state() == QWebEngineDownloadRequest::DownloadCompleted) {
+            auto *watcher = new QFutureWatcher<QString>(this);
+            connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, path] {
+                const auto error = watcher->result();
+                watcher->deleteLater();
+                const auto arg = QString::fromUtf8(QJsonDocument(QJsonArray{error.isEmpty() ? path : error}).toJson(QJsonDocument::Compact));
+                page()->runJavaScript((error.isEmpty() ? QStringLiteral("window.OmaMap && window.OmaMap.exportSaved(%1[0]);")
+                                                       : QStringLiteral("toast('Could not export', %1[0], 'err');")).arg(arg));
+            });
+            watcher->setFuture(QtConcurrent::run([staging, stageName, path] {
+                const auto error = Gpkg::saveNew(staging->filePath(stageName), path);
+                staging->remove();
+                return error;
+            }));
+            return;
+        }
         if (download->state() == QWebEngineDownloadRequest::DownloadCompleted
             && commitProfile(staging->filePath(stageName), path)) {
             if (isProfile) Recent::add(path);
@@ -280,6 +313,28 @@ void Window::saveDownload(QWebEngineDownloadRequest *download)
         staging->remove();
     });
     download->accept();
+}
+
+// WebEngine would otherwise pass a raw SQLite File to the JavaScript parser.
+// Keep mixed local drops together on the same path as a picker selection.
+void Window::dropEvent(QDropEvent *event)
+{
+    QStringList paths;
+    bool hasPackage = false;
+    for (const auto &url : event->mimeData()->urls()) {
+        if (!url.isLocalFile()) return QWebEngineView::dropEvent(event);
+        paths << url.toLocalFile();
+        hasPackage |= paths.last().endsWith(".gpkg", Qt::CaseInsensitive);
+    }
+    if (!hasPackage) return QWebEngineView::dropEvent(event);
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    page()->runJavaScript(QStringLiteral("document.body.classList.remove('dragging');"));
+    const auto error = openFiles(paths);
+    if (!error.isEmpty()) {
+        const auto arg = QString::fromUtf8(QJsonDocument(QJsonArray{error}).toJson(QJsonDocument::Compact));
+        page()->runJavaScript(QStringLiteral("toast('Could not open files', %1[0], 'err');").arg(arg));
+    }
 }
 
 QString Window::openFiles(const QStringList &paths)

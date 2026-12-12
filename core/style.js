@@ -536,6 +536,49 @@ function resetLegendFilter(ds) {
   return true;
 }
 
+function snapshotHiddenClasses(bf) {
+  if (!bf || !bf.hidden || !bf.hidden.size) return null;
+  if (bf.mode === "ranges") return { mode: "ranges", codes: Array.from(bf.hidden) };
+  const keys = [];
+  let other = false, missing = false;
+  bf.hidden.forEach(function (c) {
+    if (c === CLASS_OTHER) other = true;
+    else if (c === CLASS_MISSING) missing = true;
+    else if (bf.classes[c]) keys.push(bf.classes[c].key);
+  });
+  return { mode: "categories", keys: keys, other: other, missing: missing };
+}
+
+function restoreHiddenClasses(bf, snap) {
+  if (!bf || !snap) return;
+  if (!bf.hidden) bf.hidden = new Set();
+  if (snap.mode === "ranges" || bf.mode === "ranges") {
+    const valid = new Set(presentClassCodes(bf));
+    (snap.codes || []).forEach(function (c) { if (valid.has(c)) bf.hidden.add(c); });
+    return;
+  }
+  snap.keys.forEach(function (k) {
+    const idx = bf.index && bf.index.get(k);
+    if (idx !== undefined) bf.hidden.add(idx);
+  });
+  if (snap.other && bf.otherCount) bf.hidden.add(CLASS_OTHER);
+  if (snap.missing && bf.missingCount) bf.hidden.add(CLASS_MISSING);
+}
+
+function refreshColourBy(ds) {
+  const bf = ds && ds.style && ds.style.byField;
+  if (!bf) return;
+  if (datasetFields(ds).indexOf(bf.field) < 0) {
+    ds.style.byField = null;
+    ds.classOf = null;
+    return;
+  }
+  const snap = snapshotHiddenClasses(bf);
+  const mode = bf.mode === "ranges" && fieldIsNumeric(ds, bf.field) ? "ranges" : "categories";
+  setColourBy(ds, bf.field, mode, bf.reverse);
+  restoreHiddenClasses(ds.style.byField, snap);
+}
+
 function applyLegendChange(ds) {
   if (typeof pruneHiddenSelection === "function") pruneHiddenSelection();
   scheduleRestyle(ds);

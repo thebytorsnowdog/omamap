@@ -37,6 +37,9 @@ public:
     QString openFiles(const QStringList &paths);
     void queueFiles(QList<ImportFile> files);
 
+protected:
+    void dropEvent(QDropEvent *event) override;
+
 private:
     void pushTheme();
     void flush();

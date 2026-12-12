@@ -1,0 +1,33 @@
+#drawing {
+  padding: 8px 12px;
+  font-size: 0.9em;
+  border-bottom: 1px solid var(--line);
+}
+#drawing label, #drawing div:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#draw-layer {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  padding: 2px;
+  font: inherit;
+}
+#drawing div { margin-top: 5px; flex-wrap: wrap; }
+#drawing .btn { flex: auto; padding: 3px 4px; }
+#draw-finish:enabled { border-color: var(--accent); }
+#draw-hint { color: var(--fg-dim); overflow-wrap: anywhere; }
+#map.drawing { cursor: crosshair; }
+#map.drawing ~ .inspector { display: none; }
+#map .draw-vertex {
+  cursor: grab;
+  border-radius: 50%;
+  border: 2px solid var(--bg);
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--fg);
+}
+#map .draw-vertex:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }

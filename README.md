@@ -1,6 +1,6 @@
 # OmaMap
 
-View spatial data on Omarchy. Drop in GeoJSON, KML, GPX, CSV or shapefiles, see them over street, topo or satellite maps, click any feature to read its attributes, browse each dataset as a table, and save the whole workspace as a profile.
+View and edit spatial data on Omarchy. Open a local GeoPackage, GeoJSON, KML, GPX, CSV or shapefile, inspect features on the map, update records in the table or draw a new layer. Save the workspace as a profile or export a dataset.
 
 OmaMap follows your Omarchy colours and uses your configured UI font. The basemap starts at **None**. Choose a basemap to load its tiles and remember that choice.
 
@@ -11,14 +11,14 @@ OmaMap follows your Omarchy colours and uses your configured UI font. The basema
 Build and install from a checkout as your normal user:
 
 ```sh
-sudo pacman -Syu --needed base-devel git cmake qt6-base qt6-webengine nodejs
+sudo pacman -Syu --needed base-devel git cmake qt6-base qt6-webengine sqlite nodejs
 git clone https://github.com/thebytorsnowdog/omamap.git
 cd omamap/packaging/arch
 makepkg -si
 omamap
 ```
 
-Requires Qt 6.8 or newer, CMake 3.21 or newer and a C++17 compiler. `makepkg` builds the checkout as it stands, runs the Node and native unit tests, and installs the desktop launcher, icon and file associations. npm is not needed to build the app: its browser libraries are included in `core/vendor/` and checked against pinned hashes.
+Building requires Qt 6.8+, SQLite 3.38+ with its development headers, CMake 3.21+ and a C++17 compiler. `makepkg` builds the checkout, runs the Node and native unit tests, and installs the desktop launcher, icon and file associations. The browser libraries are bundled in `core/vendor/`, so the build needs no npm install.
 
 To update, run `git pull` in the clone and `makepkg -si` again from `packaging/arch`. To uninstall, run `sudo pacman -R omamap`. For a build without installation or UI development on another Linux distribution, see [Develop](#develop).
 
@@ -57,7 +57,7 @@ GeoJSON uses **longitude, latitude** order. For example, save this as `station.g
 
 ### Profiles
 
-**Save** (<kbd>Ctrl+S</kbd>) writes a `.omamap` profile with every open dataset, including its data, style, visibility, stacking order and warnings, plus the map view. Open it from the app, the file manager or `omamap work.omamap`. If datasets are already open, OmaMap asks before replacing them. The basemap is controlled by your local preference for every workspace. If you are upgrading from a release that could remember a basemap from a profile, choose your preferred basemap again.
+**Save** (<kbd>Ctrl+S</kbd>) writes a `.omamap` profile with every open dataset, including its edited records, CSV coordinate mappings, style, visibility, stacking order and warnings, plus the map view. Open it from the app, the file manager or `omamap work.omamap`. If datasets are already open, OmaMap asks before replacing them. The basemap is controlled by your local preference for every workspace. If you are upgrading from a release that could remember a basemap from a profile, choose your preferred basemap again.
 
 A profile contains a full copy of the data, so share it with the same care as the data itself. Profiles exported from WIMP (`.sdv-profile.json`) open too.
 
@@ -73,9 +73,11 @@ Profiles are limited to 100 MiB so every completed export fits the reopening lim
 | <kbd>[</kbd> <kbd>]</kbd> | Step through stacked features at the clicked spot |
 | <kbd>Z</kbd> | Zoom to the selected feature |
 | <kbd>T</kbd> | Open / close the attribute table |
+| <kbd>E</kbd> / <kbd>F2</kbd> | Edit the selected row in the attribute table |
+| <kbd>Ctrl+Z</kbd> | Remove the last vertex while drawing a new feature, or undo the last change in the open table |
 | <kbd>L</kbd> | Collapse / expand the legend |
 | <kbd>/</kbd> | Filter the selected feature's attributes |
-| <kbd>Esc</kbd> | Leave the filter box, then clear the selection |
+| <kbd>Esc</kbd> | Cancel a drawing or record edit, leave the filter box or clear the selection |
 
 Clicking a feature opens its attributes in a panel that floats over the right side of the map, so the map itself never resizes or redraws. Close it with × or <kbd>Esc</kbd>, or by clicking an empty spot on the map. Zooming to a feature, fitting datasets and selecting a table row all keep the feature in the part of the map the panel doesn't cover. While the panel is open, the legend moves beside it (or is hidden when the map is too narrow for both).
 
@@ -94,20 +96,44 @@ Click any legend row to hide or show that class on the map, in click hit-testing
 
 ### Attribute table
 
-▦ on a dataset (or <kbd>T</kbd>) opens its full table under the map. Drag the top edge to resize it.
+Click ▦ beside a dataset or press <kbd>T</kbd>. Drag the top edge to resize the table. Click a heading to sort, reverse or clear the sort. Search across all fields or tick **In view only**. Click a row to select its feature, use ↑ and ↓ to step through rows, or double-click to zoom.
 
-- Click a column heading to sort (again to reverse, a third time to clear).
-- Search across all values, or tick **In view only** to list just the features in the current map view.
-- Click a row to select the feature and bring it into view. Double-click, or press <kbd>Enter</kbd>, to zoom to it. <kbd>↑</kbd> <kbd>↓</kbd> step through rows.
-- Selecting a feature on the map highlights its row.
-- Use **CSV** or **GeoJSON** in the table header to export the currently matched rows in their active sort order. Point datasets without coordinate attributes include `latitude` and `longitude` columns automatically, and string cells starting with spreadsheet formula prefixes are neutralised without altering negative numbers.
+- **Edit** changes the selected row. Choose **Apply** or **Cancel**. Editing a mapped coordinate moves the point. CSV cells keep their text, including leading zeros. Nested values are read-only.
+- **Records → Add row** works on CSV, TSV and TXT with mapped coordinates. Enter both latitude and longitude or both British National Grid coordinates, then click **Add row**.
+- To delete one record, click its row, choose **Records → Delete row** and confirm the row number. Ticks have no effect on deletion. To remove the last row, remove the dataset.
+- To change several records, tick their boxes or choose **Records → Select all matches**. Choose **Records → Bulk update**, pick one field, enter a value and check the count before applying. Leave the value blank to clear it. Edit mapped coordinates one row at a time. If any value is invalid, the whole update is cancelled.
 
-The table draws only the rows on screen, so it stays quick with large datasets.
+Filtering drops ticks from rows that no longer match. **Records → Clear checks** removes all ticks. **Undo** (<kbd>Ctrl+Z</kbd>) in the open table reverses up to 50 changes per dataset, including additions, deletions and reshapes. A bulk update counts as one change. Undo history lasts for the session.
 
-Fields from every feature are included, even when they first appear late in a dataset. Large searches and sorts run in short batches so the window can respond while they finish.
+### Draw or reshape a feature
+
+1. Under **Draw in**, choose **New drawing layer** or a visible layer. For CSV, TSV and TXT, use the table instead.
+2. Choose **Point**, **Line** or **Polygon** and click the map to place vertices. Place one point, at least two vertices for a line or at least three for a polygon. **Undo vertex** (<kbd>Ctrl+Z</kbd>) removes the last one.
+3. Drag a handle or focus it and use the arrow keys to move it. **Finish** saves the shape in the workspace and closes polygons automatically. **Cancel** (<kbd>Esc</kbd>) discards the draft.
+
+To move an existing point or change a shape, select it on the map and choose **Reshape**. Move the existing handles, then choose **Finish**. Reshaping keeps the attributes and vertex count. To discard the first feature of a new drawing layer after finishing, remove that layer.
+
+Drawing and reshaping support single 2D features with up to 1,000 vertices. Multipart shapes, holes and Z or M values are excluded. Avoid consecutive duplicate vertices. Polygons need a non-zero area and their non-adjacent edges must neither cross nor touch.
+
+### Keep or export changes
+
+Editing leaves the source files unchanged. Press <kbd>Ctrl+S</kbd> to keep all layers in a profile. To export one dataset, choose **CSV** or **GeoJSON** in its table. Exports follow the current sort and filters. Ticks only control bulk updates. Clear the search, **In view only** and legend filters to export every row.
+
+CSV adds latitude and longitude for points without coordinate fields and protects text that could be read as a spreadsheet formula. Use GeoJSON or GeoPackage to keep line and polygon geometry.
+
+### GeoPackage
+
+GeoPackage support is local to the desktop app. Press <kbd>O</kbd>, drop a `.gpkg` file onto the window or run `omamap sites.gpkg`. Each feature layer opens as a separate dataset. Close any app writing to the file first. Use a standalone copy with write-ahead logging (WAL) disabled and no `-wal`, `-shm` or `-journal` files.
+
+To export, open the dataset's table and click **GeoJSON**. In the save dialogue's file type chooser, select **GeoPackage, new file only (\*.gpkg)** and give it a new name. OmaMap writes the matching rows to one WGS84 layer called `features`. It cannot append to or overwrite a GeoPackage. Choose a destination that supports hard links.
+
+- Open non-empty vector layers in WGS84 (EPSG:4326) or British National Grid (EPSG:27700). Each needs an integer primary key and one geometry column. Points, lines, polygons and their multipart forms must be 2D. Tiles, empty geometries, geometry collections and binary attributes are unsupported.
+- For export, use one consistent type per field (text, number or boolean, with nulls allowed). Field names must be unique even when ignoring case. Feature IDs must be unique safe integers on every row or absent throughout. When every feature has a safe integer ID, OmaMap assigns each new drawing an unused positive ID and keeps the existing IDs.
+- OmaMap limits the package and its JSON representation to 32 MiB each. Across up to 50 layers, the limits are 100,000 features, 500,000 coordinate pairs and 1 million attribute cells, with up to 500 attribute fields per layer.
 
 ### Formats
 
+- **[GeoPackage](#geopackage)** (`.gpkg`) in the desktop app only.
 - **GeoJSON** (`.geojson`, `.json`) in WGS84 longitude/latitude.
 - **KML**, **KMZ** and **GPX**, also inside a ZIP alongside other layers.
 - **CSV**, **TSV** or delimited **TXT** with latitude/longitude columns (`lat`/`lon`, `latitude`/`longitude`), or British National Grid easting/northing (`easting`/`northing`, or `x`/`y` holding grid values). Cells stay as text; coordinates must be complete numeric values, and headers must be unique and non-empty.
@@ -115,7 +141,7 @@ Fields from every feature are included, even when they first appear late in a da
 
 British National Grid data (EPSG:27700) is converted to WGS84 automatically, to within about 5 m (the same 7-parameter method PROJ uses without grid files). That covers easting/northing CSV, GeoJSON that declares EPSG:27700 (as older QGIS exports do), and shapefiles with a BNG `.prj`. CSV and GeoJSON conversions are noted in the dataset list.
 
-Open loose shapefile companions together with the same filename stem, or open the `.shp` through the desktop file picker, file manager or `omamap parcels.shp` to discover regular `.dbf`, `.prj` and `.cpg` siblings in the same directory. Select linked companions explicitly. If multiple siblings match the same component, select the intended component explicitly. Without `.prj`, coordinates are assumed to be WGS84 and a warning appears. A ZIP keeps the parts together when sharing the data. Arbitrary projected GeoJSON must be exported to WGS84 first; OmaMap is a viewer, not a geometry editor or general reprojection tool. Displayed lengths and areas use spherical approximations, and elevation is not included in length calculations.
+Open loose shapefile companions together with the same filename stem, or open the `.shp` through the desktop file picker, file manager or `omamap parcels.shp` to discover regular `.dbf`, `.prj` and `.cpg` siblings in the same directory. Select linked companions explicitly. If multiple siblings match the same component, select the intended component explicitly. Without `.prj`, coordinates are assumed to be WGS84 and a warning appears. A ZIP keeps the parts together when sharing the data. Convert other projected GeoJSON to WGS84 before opening it. Displayed lengths and areas use spherical approximations, and elevation is not included in length calculations.
 
 Imports are validated before anything reaches the map. Malformed geometry, unsafe property names, ZIP bombs, inconsistent archives and shapefile headers that don't fit their file are rejected with a reason. Most parsing runs in a background worker. KML and GPX need the page's XML parser, so conversion yields in short slices; initial XML parsing and final validation can still pause the window before Cancel takes effect.
 

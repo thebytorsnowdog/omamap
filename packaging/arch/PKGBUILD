@@ -6,11 +6,11 @@
 pkgname=omamap
 pkgver=0.4.0
 pkgrel=2
-pkgdesc="View GeoJSON, KML, GPX, CSV and shapefiles over street and satellite maps"
+pkgdesc="View GeoPackage, GeoJSON, KML, GPX, CSV and shapefiles over street and satellite maps"
 arch=(x86_64 aarch64)
 url="https://github.com/thebytorsnowdog/omamap"
 license=(MIT)
-depends=('qt6-base>=6.8' 'qt6-webengine>=6.8' hicolor-icon-theme)
+depends=('qt6-base>=6.8' 'qt6-webengine>=6.8' hicolor-icon-theme sqlite)
 makedepends=(cmake)
 checkdepends=(nodejs)
 

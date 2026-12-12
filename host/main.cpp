@@ -149,7 +149,7 @@ int main(int argc, char *argv[])
     parser.addVersionOption();
     QCommandLineOption newInstance(QStringLiteral("new-window"), QStringLiteral("Open a separate window instead of reusing a running one."));
     parser.addOption(newInstance);
-    parser.addPositionalArgument(QStringLiteral("files"), QStringLiteral("GeoJSON, KML, GPX, CSV or shapefile (.zip, or .shp with its .dbf/.prj) files."), QStringLiteral("[files...]"));
+    parser.addPositionalArgument(QStringLiteral("files"), QStringLiteral("GeoPackage, GeoJSON, KML, GPX, CSV or shapefile (.zip, or .shp with its .dbf/.prj) files."), QStringLiteral("[files...]"));
     parser.process(app);
 
     QStringList files;

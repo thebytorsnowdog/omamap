@@ -113,6 +113,9 @@ const Table = {
   inView: false,
   columns: [],        // [{ field, width }]
   selected: -1,       // feature index
+  selectedVisible: false,
+  checked: new Set(), // feature indices, independent of the map selection
+  filtering: false,
   pendingReveal: false,
   frame: 0,
   revision: 0,
@@ -122,11 +125,64 @@ const Table = {
   pending: Promise.resolve(),
   searchTimer: 0,
   exporting: false,
+  editing: null,      // { mode, ds, index, controls } while a form is open
+
+  isEditing: function () { return !!this.editing; },
+
+  canUndo: function () { return !!(this.ds && Array.isArray(this.ds.undoStack) && this.ds.undoStack.length); },
+
+  bulkFields: function () {
+    const pair = this.ds.coordFields;
+    return datasetFields(this.ds).filter(f => f && (!pair || (f !== pair.x && f !== pair.y)));
+  },
+
+  setChecked: function (indices) {
+    if (this.editing?.mode === "bulk") this.closeEdit(false);
+    this.checked = indices;
+    for (const row of this.rows.values()) {
+      row.querySelector("input").checked = indices.has(Number(row.dataset.index));
+    }
+    this.syncActionButtons();
+  },
+
+  syncActionButtons: function () {
+    const hasFields = !!(this.ds && datasetFields(this.ds).length);
+    const canEdit = !!(this.ds && this.selected >= 0 && this.selected < this.ds.features.length && hasFields);
+    const editBtn = el("tp-edit");
+    editBtn.disabled = !canEdit;
+    editBtn.title = !this.ds || this.selected < 0
+      ? "Select a row to edit (E)"
+      : (!hasFields ? "This dataset has no editable attributes" : "Edit selected row (E)");
+    if (typeof editBtn.setAttribute === "function") editBtn.setAttribute("aria-expanded", String(this.editing?.mode === "edit"));
+    const count = this.checked.size;
+    const matches = this.filtering || !this.order ? 0 : this.order.length;
+    el("tp-records").textContent = "Records" + (count ? " (" + count.toLocaleString() + ")" : "") + " ▴";
+    el("tp-add").disabled = !(this.ds && this.ds.sourceFormat === "csv" && this.ds.coordFields);
+    el("tp-add").title = "Add a row to CSV, TSV or TXT data with mapped coordinates";
+    const last = this.ds && this.ds.features.length === 1;
+    el("tp-delete").disabled = !!last || !matches || !this.selectedVisible;
+    el("tp-delete").textContent = this.selectedVisible ? "Delete row #" + (this.selected + 1) : "Delete selected row";
+    el("tp-delete-reason").textContent = last ? "Cannot delete the last row. Remove the dataset instead."
+      : (!this.selectedVisible ? "Click a matching row to select it." : "");
+    el("tp-all").disabled = !matches;
+    el("tp-all").textContent = "Select all matches" + (matches ? " (" + matches.toLocaleString() + ")" : "");
+    el("tp-clear").disabled = !count;
+    el("tp-bulk").disabled = !matches || !count || !this.bulkFields().length;
+    el("tp-bulk").textContent = "Bulk update (" + count.toLocaleString() + ")";
+    if (this.editing?.mode === "bulk") el("tp-edit-apply").disabled = this.filtering;
+    const undoBtn = el("tp-undo");
+    const canUndo = this.canUndo();
+    undoBtn.disabled = !canUndo;
+    undoBtn.title = canUndo
+      ? "Undo last edit (" + this.ds.undoStack.length + " available, Ctrl+Z)"
+      : "Undo last record edit (Ctrl+Z)";
+  },
 
   syncExportButtons: function () {
     const off = this.exporting || !this.order || !this.order.length;
     el("tp-export-csv").disabled = off;
     el("tp-export-geojson").disabled = off;
+    this.syncActionButtons();
   },
 
   isOpen: function () { return !el("table-panel").hidden; },
@@ -142,6 +198,8 @@ const Table = {
   close: function () {
     this.revision++;
     cancelAnimationFrame(this.frame);
+    this.closeEdit(false);
+    this.resetSelection();
     el("table-panel").hidden = true;
     this.ds = null;
     this.order = null;
@@ -159,11 +217,23 @@ const Table = {
     el("tp-body").textContent = "";
   },
 
+  resetSelection: function () {
+    clearTimeout(this.searchTimer);
+    this.searchTimer = 0;
+    this.checked.clear();
+    this.selected = -1;
+    this.selectedVisible = false;
+    this.pendingReveal = false;
+    el("tp-actions").hidePopover();
+  },
+
   forget: function (ds) {
     if (this.last === ds) this.last = null;
     if (this.ds === ds) {
       this.revision++;
       cancelAnimationFrame(this.frame);
+      this.closeEdit(false);
+      this.resetSelection();
       this.ds = null; this.order = null; this.columns = [];
       this.syncExportButtons();
       this.resetRows();
@@ -180,14 +250,14 @@ const Table = {
   },
 
   show: function (ds) {
+    this.closeEdit(false);
+    this.resetSelection();
     this.ds = ds;
     this.order = null;
-    this.syncExportButtons();
     this.last = ds;
     this.sort = null;
-    this.selected = -1;
-    this.pendingReveal = false;
     this.query = "";
+    this.syncExportButtons();
     el("tp-search").value = "";
     el("tp-scroll").scrollTop = 0;
     this.columns = this.measureColumns(ds);
@@ -215,7 +285,7 @@ const Table = {
   },
 
   gridTemplate: function () {
-    return "7ch " + this.columns.map(function (c) { return c.width + "ch"; }).join(" ");
+    return "11ch " + this.columns.map(function (c) { return c.width + "ch"; }).join(" ");
   },
 
   renderDatasetPicker: function () {
@@ -295,6 +365,8 @@ const Table = {
     const revision = ++this.revision;
     const ds = this.ds;
     if (!ds) return;
+    this.filtering = true;
+    this.syncActionButtons();
     const q = this.query.trim().toLowerCase();
     const visible = this.inView ? this.inViewTest() : null;
     let order = [];
@@ -354,6 +426,13 @@ const Table = {
     }
     if (this.revision !== revision || this.ds !== ds) return;
     this.order = order;
+    this.filtering = false;
+    this.selectedVisible = this.selected >= 0 && order.includes(this.selected);
+    if (this.checked.size) {
+      const kept = new Set();
+      for (const i of order) if (this.checked.has(i)) kept.add(i);
+      if (kept.size !== this.checked.size) this.setChecked(kept);
+    }
     this.syncExportButtons();
     const count = el("tp-count");
     count.textContent = order.length === ds.features.length
@@ -398,6 +477,18 @@ const Table = {
     row.style.top = (pos * ROW_HEIGHT) + "px";
     row.dataset.index = i;
     const num = document.createElement("span"); num.className = "tp-cell tp-num"; num.textContent = String(i + 1);
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = this.checked.has(i);
+    check.setAttribute("aria-label", "Check row " + (i + 1) + " for bulk update");
+    check.addEventListener("change", () => {
+      if (this.filtering || this.order[pos] !== i) { check.checked = this.checked.has(i); return; }
+      if (this.editing?.mode === "bulk") this.closeEdit(false);
+      if (check.checked) this.checked.add(i);
+      else this.checked.delete(i);
+      this.syncActionButtons();
+    });
+    num.prepend(check);
     row.appendChild(num);
     for (let k = c0; k <= c1; k++) {
       const v = propOf(p, this.columns[k].field);
@@ -462,6 +553,7 @@ const Table = {
   choose: function (index, zoom) {
     const ds = this.ds;
     if (!ds) return;
+    if (this.editing && (this.editing.ds !== ds || this.editing.index !== index)) this.closeEdit(false);
     if (!ds.visible) toggleVisible(ds.id);
     clearHighlight();
     STATE.hits = [{ ds: ds, layer: ds.layers[index] }];
@@ -478,6 +570,7 @@ const Table = {
     // Keep the request until filtering completes so the selected row is visible.
     this.pendingReveal = !this.order;
     const pos = this.order ? this.order.indexOf(index) : -1;
+    this.selectedVisible = pos >= 0;
     if (pos >= 0) {
       const scroll = el("tp-scroll");
       const head = el("tp-header").offsetHeight;
@@ -486,15 +579,290 @@ const Table = {
         scroll.scrollTop = Math.max(0, y - head - scroll.clientHeight / 3);
       }
     }
+    this.syncActionButtons();
     this.render();
   },
 
   onSelection: function () {
     if (!this.isOpen()) return;
     const hit = currentHit();
-    if (!hit) { this.selected = -1; this.render(); return; }
+    if (!hit) { this.closeEdit(false); this.selected = -1; this.selectedVisible = false; this.syncActionButtons(); this.render(); return; }
+    if (this.editing && this.editing.index !== hit.layer._omaIndex) this.closeEdit(false);
     if (hit.ds !== this.ds) this.show(hit.ds);
     this.reveal(hit.layer._omaIndex);
+  },
+
+  fieldTag: function (ds, field, kind) {
+    if (ds.sourceFormat === "csv" && ds.coordFields) {
+      if (field === ds.coordFields.x) return ds.coordFields.crs === "bng" ? "BNG easting" : "WGS84 lon";
+      if (field === ds.coordFields.y) return ds.coordFields.crs === "bng" ? "BNG northing" : "WGS84 lat";
+      return "";
+    }
+    if (kind === "readonly") return "read-only";
+    if (kind === "number" || kind === "boolean") return kind;
+    return "";
+  },
+
+  closeEdit: function (restoreFocus) {
+    const wasEditing = !!this.editing;
+    this.editing = null;
+    const box = el("tp-editor");
+    box.hidden = true;
+    box.textContent = "";
+    this.syncActionButtons();
+    if (wasEditing && restoreFocus) {
+      const target = el("tp-scroll");
+      if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+    }
+  },
+
+  cancelEdit: function () {
+    if (!this.editing) return;
+    this.closeEdit(true);
+    if (typeof setStatus === "function") setStatus("Edit cancelled.");
+  },
+
+  deleteSelected: function () {
+    const ds = this.ds, index = this.selected;
+    if (!ds || this.filtering || !this.selectedVisible || ds.features.length === 1) return;
+    if (!window.confirm("Delete row #" + (index + 1) + " from “" + ds.name + "”?\n\nOnly this row will be deleted.")) return;
+    try {
+      deleteDatasetRecord(ds, index);
+      setStatus("Deleted row #" + (index + 1) + " from " + ds.name + ". Undo with Ctrl+Z.");
+    } catch (err) {
+      toast("Could not delete row", OmaParse.safeMessage(err), "err");
+    }
+  },
+
+  startEdit: function (index, mode = "edit") {
+    const ds = this.ds;
+    if (!ds) return;
+    const bulk = mode === "bulk", adding = mode === "add";
+    const rowIndex = mode === "edit" ? (Number.isInteger(index) ? index : this.selected) : null;
+    if (mode === "edit" && (rowIndex < 0 || rowIndex >= ds.features.length)) return;
+    if (adding && (ds.sourceFormat !== "csv" || !ds.coordFields)) return;
+    if (bulk && (this.filtering || !this.checked.size)) return;
+    const fields = bulk ? this.bulkFields() : datasetFields(ds);
+    if (!fields.length) return;
+    if (mode === "edit" && this.selected !== rowIndex) this.choose(rowIndex, false);
+
+    const box = el("tp-editor");
+    box.textContent = "";
+    const form = document.createElement("form");
+    form.className = "tp-edit-form";
+    form.id = "tp-edit-form";
+    form.noValidate = true;
+
+    const bar = document.createElement("div");
+    bar.className = "tp-edit-bar";
+    const title = document.createElement("span");
+    title.className = "tp-edit-title";
+    title.textContent = bulk ? "Bulk update" : adding ? "Add row" : "Editing row #" + (rowIndex + 1);
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn subtle";
+    cancelBtn.id = "tp-edit-cancel";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => this.cancelEdit());
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "submit";
+    applyBtn.className = "btn tp-edit-apply";
+    applyBtn.id = "tp-edit-apply";
+    applyBtn.textContent = bulk ? "Apply to " + plural(this.checked.size, "row") : adding ? "Add row" : "Apply";
+    bar.appendChild(title);
+    bar.appendChild(cancelBtn);
+    bar.appendChild(applyBtn);
+    form.appendChild(bar);
+
+    const note = document.createElement("span");
+    note.className = "tp-edit-note";
+    note.textContent = bulk ? "Leave the value blank to clear the attribute. Nested values are read-only."
+      : "Save a profile or export filtered rows to keep edits.";
+    form.appendChild(note);
+
+    const errBox = document.createElement("div");
+    errBox.className = "tp-edit-error";
+    errBox.id = "tp-edit-error";
+    errBox.setAttribute("role", "alert");
+    errBox.hidden = true;
+    form.appendChild(errBox);
+
+    const grid = document.createElement("div");
+    grid.className = "tp-edit-grid";
+    const props = rowIndex === null ? {} : ds.features[rowIndex].properties;
+    const controls = new Map();
+    let firstFocusable = null;
+
+    if (bulk) {
+      const picker = document.createElement("select");
+      const input = document.createElement("input");
+      input.type = "text";
+      input.autocomplete = "off";
+      for (const field of fields) picker.add(new Option(field, field));
+      for (const [key, label, control] of [["field", "Attribute", picker], ["value", "New value", input]]) {
+        const wrap = document.createElement("label");
+        wrap.className = "tp-edit-field";
+        wrap.textContent = label;
+        control.id = "tp-bulk-" + key;
+        wrap.appendChild(control);
+        grid.appendChild(wrap);
+        controls.set(key, control);
+      }
+      firstFocusable = picker;
+    } else fields.forEach((field, idx) => {
+      const hasOwn = Object.prototype.hasOwnProperty.call(props, field);
+      const val = hasOwn ? props[field] : undefined;
+      const kind = typeof OmaParse !== "undefined" && OmaParse.inferFieldKind
+        ? OmaParse.inferFieldKind(ds.features, field, val, ds.sourceFormat)
+        : "string";
+      const wrap = document.createElement("div");
+      wrap.className = "tp-edit-field";
+      const labelRow = document.createElement("div");
+      labelRow.className = "tp-edit-label";
+      const id = "tp-edit-field-" + idx;
+      const label = document.createElement("label");
+      label.setAttribute("for", id);
+      label.textContent = field;
+      label.title = field;
+      labelRow.appendChild(label);
+      const tag = this.fieldTag(ds, field, kind);
+      if (tag) {
+        const tagEl = document.createElement("span");
+        tagEl.className = "tp-edit-tag";
+        tagEl.textContent = tag;
+        labelRow.appendChild(tagEl);
+      }
+      wrap.appendChild(labelRow);
+
+      let control;
+      if (kind === "boolean") {
+        control = document.createElement("select");
+        control.id = id;
+        control.dataset.field = field;
+        [
+          { value: "", label: "(blank)" },
+          { value: "true", label: "true" },
+          { value: "false", label: "false" }
+        ].forEach(function (opt) {
+          const o = document.createElement("option");
+          o.value = opt.value;
+          o.textContent = opt.label;
+          control.appendChild(o);
+        });
+        const initial = val === true ? "true" : (val === false ? "false" : "");
+        control.value = initial;
+        control.dataset.initial = initial;
+      } else if (kind === "readonly") {
+        control = document.createElement("input");
+        control.type = "text";
+        control.id = id;
+        control.dataset.field = field;
+        control.disabled = true;
+        control.readOnly = true;
+        control.value = val === undefined ? "" : JSON.stringify(val);
+        control.dataset.initial = control.value;
+        control.title = "Nested values are read-only";
+      } else {
+        const initial = val === null || val === undefined ? "" : String(val);
+        const multiline = /[\r\n]/.test(initial);
+        control = document.createElement(multiline ? "textarea" : "input");
+        if (!multiline) control.type = "text";
+        control.id = id;
+        control.dataset.field = field;
+        control.autocomplete = "off";
+        control.spellcheck = false;
+        control.value = initial;
+        // Textareas normalise CRLF to LF. Leave the source untouched until the user edits it.
+        control.dataset.initial = control.value;
+        if (val === null) control.placeholder = "null";
+        else if (val === undefined && !adding) control.placeholder = "missing";
+      }
+      if (!control.disabled && !firstFocusable) firstFocusable = control;
+      controls.set(field, control);
+      wrap.appendChild(control);
+      grid.appendChild(wrap);
+    });
+
+    form.appendChild(grid);
+    form.addEventListener("submit", (e) => { e.preventDefault(); this.applyEdit(); });
+    box.appendChild(form);
+    box.hidden = false;
+    this.editing = { ds, mode, index: rowIndex, controls };
+    this.syncActionButtons();
+    if (firstFocusable && typeof firstFocusable.focus === "function") firstFocusable.focus();
+  },
+
+  applyEdit: function () {
+    const ed = this.editing;
+    if (!ed || ed.ds !== this.ds) { this.closeEdit(false); return; }
+    const errBox = el("tp-edit-error");
+    errBox.hidden = true;
+    errBox.textContent = "";
+    const edits = [];
+    for (const [field, control] of ed.controls) {
+      if (typeof control.removeAttribute === "function") control.removeAttribute("aria-invalid");
+      if (control.disabled) continue;
+      if (ed.mode === "edit" && control.value !== control.dataset.initial) edits.push({ field: field, value: control.value });
+    }
+    let message;
+    try {
+      if (ed.mode === "add") {
+        const values = Object.fromEntries(Array.from(ed.controls, ([field, control]) => [field, control.value]));
+        const index = addDatasetRecord(ed.ds, values);
+        message = "Added row #" + (index + 1) + " to " + ed.ds.name + ".";
+      } else if (ed.mode === "bulk") {
+        if (this.filtering || !this.checked.size) return;
+        const count = bulkUpdateDatasetRecords(ed.ds, this.checked, ed.controls.get("field").value, ed.controls.get("value").value);
+        message = "Updated " + plural(count, "row") + " in " + ed.ds.name + ".";
+        if (!count) this.setChecked(new Set());
+      } else {
+        const result = editDatasetRecord(ed.ds, ed.index, edits);
+        message = result.changed
+          ? "Updated row #" + (ed.index + 1) + " in " + ed.ds.name + (result.moved ? " and moved point." : ".")
+          : "No changes to row #" + (ed.index + 1) + ".";
+      }
+    } catch (err) {
+      const msg = typeof OmaParse !== "undefined" && OmaParse.safeMessage ? OmaParse.safeMessage(err) : String(err && err.message || err);
+      errBox.textContent = msg;
+      errBox.hidden = false;
+      const bad = ed.controls.get(ed.mode === "bulk" ? "value" : err.field);
+      if (bad) {
+        if (typeof bad.setAttribute === "function") bad.setAttribute("aria-invalid", "true");
+        if (typeof bad.focus === "function") bad.focus();
+      }
+      return;
+    }
+    this.closeEdit(true);
+    setStatus(message + " Save a profile or export to keep edits.");
+  },
+
+  undoEdit: function () {
+    if (!this.ds || !this.canUndo()) return;
+    if (this.editing) this.closeEdit(false);
+    let undone;
+    try {
+      undone = undoDatasetEdit(this.ds);
+    } catch (err) {
+      const msg = typeof OmaParse !== "undefined" && OmaParse.safeMessage ? OmaParse.safeMessage(err) : String(err && err.message || err);
+      if (typeof toast === "function") toast("Could not undo", msg, "err");
+      return;
+    }
+    if (undone && typeof setStatus === "function") {
+      setStatus("Undid " + (undone.kind === "bulk" ? "bulk update" : "change to row #" + (undone.index + 1)) + " in " + this.ds.name + ".");
+    }
+  },
+
+  onDatasetEdited: function (ds, index) {
+    if (!this.isOpen() || this.ds !== ds) return;
+    this.checked.clear();
+    this.order = null;
+    this.closeEdit(true);
+    this.renderDatasetPicker();
+    this.columns = this.measureColumns(ds);
+    this.renderHeader();
+    this.pendingReveal = this.selected >= 0 && this.selected === index;
+    this.syncActionButtons();
+    this.refilter();
   },
 
   onDatasetsChanged: function () {
@@ -560,11 +928,30 @@ const Table = {
     const saved = Number(storageGet(TABLE_KEYS.height));
     if (saved >= 120) el("table-panel").style.height = saved + "px";
     el("tp-close").addEventListener("click", () => this.close());
+    el("tp-edit").addEventListener("click", () => this.startEdit());
+    const actions = el("tp-actions");
+    actions.addEventListener("beforetoggle", (e) => {
+      if (e.newState !== "open") return;
+      const rect = el("tp-records").getBoundingClientRect();
+      actions.style.right = Math.max(4, window.innerWidth - rect.right) + "px";
+      actions.style.bottom = Math.max(4, window.innerHeight - rect.top + 4) + "px";
+      actions.style.maxHeight = Math.max(80, rect.top - 8) + "px";
+    });
+    el("tp-add").addEventListener("click", () => { actions.hidePopover(); this.startEdit(null, "add"); });
+    el("tp-delete").addEventListener("click", () => { actions.hidePopover(); this.deleteSelected(); });
+    el("tp-all").addEventListener("click", () => this.setChecked(new Set(this.order)));
+    el("tp-clear").addEventListener("click", () => this.setChecked(new Set()));
+    el("tp-bulk").addEventListener("click", () => { actions.hidePopover(); this.startEdit(null, "bulk"); });
+    el("tp-undo").addEventListener("click", () => this.undoEdit());
     el("tp-export-csv").addEventListener("click", () => this.exportRows("csv"));
     el("tp-export-geojson").addEventListener("click", () => this.exportRows("geojson"));
     el("tp-dataset").addEventListener("change", (e) => { const ds = findDs(e.target.value); if (ds) this.show(ds); });
     el("tp-search").addEventListener("input", (e) => {
       this.query = e.target.value;
+      // Invalidate an older search immediately, including the debounce gap.
+      this.revision++;
+      this.filtering = true;
+      this.syncActionButtons();
       clearTimeout(this.searchTimer);
       this.searchTimer = setTimeout(() => this.refilter(), 120);
     });
@@ -572,10 +959,12 @@ const Table = {
     STATE.map.on("moveend", () => { if (this.isOpen() && this.inView) this.refilter(); });
     el("tp-scroll").addEventListener("scroll", () => this.render(), { passive: true });
     el("tp-body").addEventListener("click", (e) => {
+      if (e.target.type === "checkbox") return;
       const row = e.target.closest(".tp-row");
       if (row) this.choose(Number(row.dataset.index), false);
     });
     el("tp-body").addEventListener("dblclick", (e) => {
+      if (e.target.type === "checkbox") return;
       const row = e.target.closest(".tp-row");
       if (row) this.choose(Number(row.dataset.index), true);
     });
@@ -586,6 +975,7 @@ const Table = {
       else if (e.key === "PageDown") { e.preventDefault(); this.step(page); }
       else if (e.key === "PageUp") { e.preventDefault(); this.step(-page); }
       else if (e.key === "Enter") { e.preventDefault(); zoomToSelection(); }
+      else if ((e.key === "e" || e.key === "E" || e.key === "F2") && this.selected >= 0) { e.preventDefault(); this.startEdit(this.selected); }
     });
     new ResizeObserver(() => { this.colEdges = null; this.render(); }).observe(el("tp-scroll"));
 

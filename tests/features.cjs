@@ -963,6 +963,197 @@ function fixtures(dir) {
     const counts = await page.evaluate(() => STATE.datasets.map((d) => d.name + ":" + d.featureCount));
     assert.deepEqual(counts, ["valves:4", "valves-export:2", "valves-export:2"]);
   });
+  await check("sorted CSV edits preserve multiline text, validate coordinates, export, undo and reopen", async () => {
+    await page.evaluate(() => clearAll());
+    await page.setInputFiles("#file-input", {
+      name: "grid.csv", mimeType: "text/csv",
+      buffer: Buffer.from('name,code,easting,northing\nZulu,003,325000,675000\n"Alpha\nBeta",004,326000,676000\n')
+    });
+    await page.waitForFunction(() => STATE.datasets.length === 1 && document.getElementById("loading").hidden);
+    await page.evaluate(() => Table.open(STATE.datasets[0]));
+    await page.locator(".tp-hcell", { hasText: "name" }).click();
+    await settle();
+    const features = () => page.evaluate(() => STATE.datasets[0].features);
+    const before = await features();
+    await page.locator(".tp-row").first().click();
+    await page.click("#tp-edit");
+    const code = page.getByLabel("code", { exact: true });
+    const east = page.getByLabel("easting", { exact: true });
+    await code.fill("discard");
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await features(), before);
+    await page.click("#tp-edit");
+    await code.fill("0007");
+    await east.fill("700001");
+    await page.click("#tp-edit-apply");
+    assert.equal(await east.getAttribute("aria-invalid"), "true");
+    assert.deepEqual(await features(), before);
+    await east.fill("327000");
+    await page.click("#tp-edit-apply");
+    await settle();
+    const after = await features();
+    assert.deepEqual(after[0], before[0]);
+    assert.equal(after[1].properties.name, "Alpha\nBeta");
+    assert.equal(after[1].properties.code, "0007");
+    assert.deepEqual(after[1].geometry.coordinates, await page.evaluate(() => OmaParse.bngToWgs84(327000, 676000)));
+    const ll = await page.evaluate(() => STATE.datasets[0].layers[1].getLatLng());
+    assert.deepEqual([ll.lng, ll.lat], after[1].geometry.coordinates);
+    const [csv] = await Promise.all([page.waitForEvent("download"), page.click("#tp-export-csv")]);
+    assert.match(fs.readFileSync(await csv.path(), "utf8"), /"Alpha\nBeta",0007,327000,676000/);
+    const [profile] = await Promise.all([page.waitForEvent("download"), page.click("#btn-save")]);
+    const saved = path.join(OUT, "edited.omamap");
+    await profile.saveAs(saved);
+    await page.click("#tp-undo");
+    assert.deepEqual(await features(), before);
+    await page.evaluate(() => clearAll());
+    await page.setInputFiles("#file-input", saved);
+    await page.waitForFunction(() => STATE.datasets.length === 1 && document.getElementById("loading").hidden);
+    assert.deepEqual(await features(), after);
+    assert.equal(await page.evaluate(() => STATE.datasets[0].coordFields.crs), "bng");
+  });
+
+
+  const recordsAction = async (selector) => {
+    await page.click("#tp-records");
+    await page.click(selector);
+  };
+
+  await check("narrow table adds a validated BNG row, updates the map and undoes it", async () => {
+    await page.evaluate(() => clearAll());
+    await page.setViewportSize({ width: 800, height: 760 });
+    await page.setInputFiles("#file-input", {
+      name: "points.tsv", mimeType: "text/tab-separated-values",
+      buffer: Buffer.from("code\tx\ty\n01\t325000\t675000\n")
+    });
+    await page.waitForFunction(() => STATE.datasets.length === 1 && el("loading").hidden);
+    await page.evaluate(() => Table.open(STATE.datasets[0]));
+    await settle();
+    assert.ok(await page.locator(".tp-head").evaluate(h => h.scrollWidth <= h.clientWidth && h.scrollHeight <= h.clientHeight));
+    await page.click(".tp-row");
+    await page.click("#tp-records");
+    assert.ok(await page.isDisabled("#tp-delete"));
+    assert.match(await page.textContent("#tp-delete-reason"), /last row/);
+    await page.click("#tp-add");
+    await page.fill('[data-field="code"]', "0003");
+    await page.fill('[data-field="x"]', "700001");
+    await page.fill('[data-field="y"]', "665560");
+    await page.click("#tp-edit-apply");
+    assert.match(await page.textContent("#tp-edit-error"), /British National Grid/);
+    assert.equal(await page.evaluate(() => Table.ds.features.length), 1);
+    await page.fill('[data-field="x"]', "259010");
+    await page.click("#tp-edit-apply");
+    await settle();
+    assert.equal(await page.textContent("#tp-count"), "2 rows");
+    assert.equal(await page.textContent("#tp-dataset option:checked"), "points (2)");
+    assert.ok(await page.evaluate(() => {
+      const ds = Table.ds, ll = ds.layers[1].getLatLng();
+      const [x, y] = OmaParse.bngToWgs84(259010, 665560);
+      return ll.lng === x && ll.lat === y && ds.features[1].properties.code === "0003" &&
+        currentHit().layer === ds.layers[0] && ds.spatial.west === x;
+    }));
+    await page.check('.tp-row[data-index="1"] input');
+    await recordsAction("#tp-bulk");
+    assert.deepEqual(await page.locator("#tp-bulk-field option").allTextContents(), ["code"]);
+    await page.click("#tp-edit-cancel");
+    await page.click("#tp-undo");
+    assert.equal(await page.textContent("#tp-count"), "1 row");
+    assert.equal(await page.evaluate(() => Table.checked.size), 0);
+    await page.setViewportSize({ width: 1440, height: 900 });
+  });
+
+  await check("delete confirms a sorted single row, clears stale hits and restores file order", async () => {
+    const before = await page.evaluate(() => {
+      clearAll();
+      const features = ["Zulu", "Alpha", "Bravo"].map((name, id) => ({
+        type: "Feature", id, properties: { name }, geometry: { type: "LineString", coordinates: [[id, 50], [id, 51]] }
+      }));
+      Table.open(addDataset({ name: "paths", geojson: { type: "FeatureCollection", features } }));
+      return features;
+    });
+    await page.locator(".tp-hcell", { hasText: "name" }).click();
+    await settle();
+    await page.locator(".tp-row").first().click();
+    await page.check('.tp-row[data-index="2"] input');
+    await page.click("#tp-records");
+    assert.ok(await page.isDisabled("#tp-add"));
+    let message;
+    page.once("dialog", d => { message = d.message(); return d.dismiss(); });
+    await page.click("#tp-delete");
+    assert.match(message, /row #2.*paths/);
+    assert.deepEqual(await page.evaluate(() => Table.ds.features), before);
+    page.once("dialog", d => d.accept());
+    await recordsAction("#tp-delete");
+    await settle();
+    assert.deepEqual(await page.evaluate(() => Table.ds.features), [before[0], before[2]]);
+    assert.ok(await page.isHidden("#inspector"));
+    assert.ok(await page.evaluate(() => !currentHit() && Table.selected === -1 && Table.checked.size === 0 &&
+      Table.ds.layers[1].feature.id === 2 && Table.ds.layers[1]._omaIndex === 1));
+    await page.click("#tp-undo");
+    await settle();
+    assert.deepEqual(await page.evaluate(() => Table.ds.features), before);
+    assert.deepEqual(await page.evaluate(() => Table.order), [1, 2, 0]);
+  });
+
+  await check("bulk update respects search and legend filters, virtual rows, selection and types", async () => {
+    const before = await page.evaluate(() => {
+      clearAll();
+      const features = Array.from({ length: 300 }, (_, i) => ({
+        type: "Feature", id: i, geometry: { type: "Point", coordinates: [-3 + i / 1000, 56] },
+        properties: { name: i % 2 ? "South" : "North", status: i % 3 ? "Open" : "Closed", score: i }
+      }));
+      const ds = addDataset({ name: "places", geojson: { type: "FeatureCollection", features } });
+      setColourBy(ds, "status", "categories", false);
+      renderLegend();
+      Table.open(ds);
+      return features;
+    });
+    await settle();
+    await page.click('.tp-row[data-index="2"]');
+    await page.check('.tp-row[data-index="0"] input');
+    await page.check('.tp-row[data-index="1"] input');
+    await page.check('.tp-row[data-index="2"] input');
+    assert.equal(await page.evaluate(() => currentHit().layer._omaIndex), 2);
+    await page.fill("#tp-search", "North");
+    await page.waitForFunction(() => Table.order.length === 150);
+    assert.deepEqual(await page.evaluate(() => Array.from(Table.checked)), [0, 2]);
+    await page.locator("#legend .lg-row", { hasText: "Closed" }).click();
+    await settle();
+    assert.deepEqual(await page.evaluate(() => Array.from(Table.checked)), [2]);
+    await recordsAction("#tp-clear");
+    assert.ok(await page.isDisabled("#tp-bulk"));
+    await page.click("#tp-all");
+    assert.equal(await page.textContent("#tp-bulk"), "Bulk update (100)");
+    assert.ok(await page.locator(".tp-row").count() < 100);
+    await page.click("#tp-bulk");
+    assert.equal(await page.textContent("#tp-edit-apply"), "Apply to 100 rows");
+    await page.selectOption("#tp-bulk-field", "score");
+    await page.fill("#tp-bulk-value", "invalid");
+    await page.click("#tp-edit-apply");
+    assert.match(await page.textContent("#tp-edit-error"), /finite number/);
+    assert.deepEqual(await page.evaluate(() => Table.ds.features), before);
+    await page.fill("#tp-bulk-value", "404");
+    await page.click("#tp-edit-apply");
+    await settle();
+    assert.match(await page.textContent("#insp-attrs"), /404/);
+    assert.ok(await page.evaluate(() => Table.ds.features.every((f, i) =>
+      f.properties.score === (i % 2 === 0 && i % 3 ? 404 : i))));
+    assert.equal(await page.evaluate(() => Table.checked.size), 0);
+    await page.click("#tp-undo");
+    assert.deepEqual(await page.evaluate(() => Table.ds.features), before);
+    await recordsAction("#tp-all");
+    await page.click("#tp-bulk");
+    await page.selectOption("#tp-bulk-field", "status");
+    await page.fill("#tp-bulk-value", "Closed");
+    await page.click("#tp-edit-apply");
+    await settle();
+    assert.equal(await page.textContent("#tp-count"), "0 of 300 rows");
+    assert.ok(await page.isHidden("#inspector"));
+    assert.equal(await page.locator("#legend .lg-row", { hasText: "Closed" }).getAttribute("aria-pressed"), "false");
+    await page.click("#tp-undo");
+    await settle();
+    assert.equal(await page.textContent("#tp-count"), "100 of 300 rows");
+    assert.deepEqual(await page.evaluate(() => Table.ds.features), before);
+  });
 
   await check("no page errors", async () => { assert.deepEqual(errors, []); });
 
