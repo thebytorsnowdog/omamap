@@ -1,0 +1,17 @@
+Generated with the built-in image generation tool.
+
+Use case: ads-marketing.
+Create one polished landscape 16:9 launch graphic, ideally 2048x1152, for an X post announcing OmaMap, a real free open-source spatial data viewer for Omarchy Linux.
+Input image is ONLY a reference for the real application's dark UI layout, monospace typography and colors; this is a new promotional illustration, NOT a literal screenshot. Do not reproduce the reference's error toast, missing-map background, test fixture names or warnings.
+
+Design: sophisticated, restrained cartographic editorial design. Deep ink navy background (#1a1b26), crisp periwinkle blue (#7aa2f7), amber (#e0af68), restrained green and lavender data accents taken from the app. Subtle contour lines in background. Flat, beautifully composed, exceptionally readable, sharp professional typography. Plenty of negative space. No devices, people, glossy 3D, giant map pins or neon cyberpunk.
+
+Left third: large title "OmaMap" beside a small simple folded-map outline icon in blue with a single amber dot (consistent with its existing app icon). Below in clear readable type: "Spatial data viewer" and "for Omarchy". Smaller announcement: "Available now" and "Free & open source". Three compact use-case labels: "Explore routes" / "Map sites" / "Inspect data".
+
+Right two-thirds: a large elegant application-style window, viewed straight on with slight layering and subtle shadow, faithful to the reference's structure: slim top basemap toolbar, narrow dataset sidebar left, dominant map center, selected-feature attributes panel right, small attribute table along the bottom. Fill the map with a tasteful fictional detailed cartographic scene: winding river, fine streets, park boundaries, a highlighted amber walking track, colored circular site markers and a translucent blue study-area polygon. Visually demonstrate viewing imported data, not navigation or editing. Dataset names "Walking route", "Survey sites", "Study area". Attribute details and table sparse, believable and crisp, no invented features or AI controls. UI is a stylized product illustration; no fake satellite photography. Use fictional geographic labels sparingly.
+
+Bottom full-width clean footer with exact legible text:
+"GeoJSON · KML · GPX · CSV · Shapefiles"
+"github.com/thebytorsnowdog/omamap"
+
+Main text must be exact, high contrast and comfortably readable when shrunk for social media. The app name casing is exactly OmaMap. Keep all important content within generous safe margins. No X logo, no watermark, no unsupported security/performance claims, no offline-map claim. Make the app/map the central visual story, with disciplined typography and no clutter.
