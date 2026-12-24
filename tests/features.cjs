@@ -780,6 +780,8 @@ function fixtures(dir) {
 
   /* ------------------------ large-layer fast path ------------------------ */
   await check("large polygon layers draw tiny shapes as matching rectangles; small layers draw as before", async () => {
+    // The previous check can leave a zoom running, which would move the map after setView below.
+    await page.waitForFunction(() => !STATE.map._animatingZoom);
     const r = await page.evaluate(async ([big, small]) => {
       clearAll();
       const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
