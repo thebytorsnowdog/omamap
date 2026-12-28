@@ -90,7 +90,7 @@ Profile serialization runs in short batches and counts UTF-8 bytes against the 1
 
 ### Supply chain and packaging
 
-The five web libraries are vendored: Leaflet 1.9.4, shpjs 6.2.0 (with proj4 and but-unzip), fflate 0.8.3, PapaParse 5.4.1 and @tmcw/togeojson 5.1.2. Their SHA-256 hashes are pinned in `core/vendor/SHA256SUMS`, and they match WIMP's reviewed dependency lock. The test suite and the PKGBUILD's `check()` both verify them. The build downloads nothing. The PKGBUILD builds the working tree it sits in, including uncommitted changes.
+The five web libraries are vendored: Leaflet 1.9.4, shpjs 6.2.0 (with proj4 and but-unzip), fflate 0.8.3, PapaParse 5.7.1 and @tmcw/togeojson 5.1.2. Their SHA-256 hashes are pinned in `core/vendor/SHA256SUMS`. The test suite and the PKGBUILD's `check()` both verify them. The build downloads nothing. The PKGBUILD builds the working tree it sits in, including uncommitted changes.
 
 GitHub CI runs parser/vendor tests, browser/security tests, a Qt native build, native save regressions and host smoke tests. GitHub Actions dependencies are pinned to commit hashes. A separate weekly workflow checks the vendored files against official npm releases and queries GitHub advisories, including package-wide checks for the embedded libraries whose exact versions shpjs does not record. The required **OmaMap checks** job also requires this audit on pull requests that modify the vendored files, inventory, checker or audit workflows. The application build remains offline.
 
