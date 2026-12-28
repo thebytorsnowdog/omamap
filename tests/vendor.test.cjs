@@ -10,12 +10,12 @@ const crypto = require("node:crypto");
 
 const VENDOR = path.join(__dirname, "..", "core", "vendor");
 
-// Leaflet 1.9.4, PapaParse 5.4.1, fflate 0.8.3, shpjs 6.2.0, @tmcw/togeojson 5.1.2.
+// Leaflet 1.9.4, PapaParse 5.7.1, fflate 0.8.3, shpjs 6.2.0, @tmcw/togeojson 5.1.2.
 const EXPECTED = {
   "fflate.js": "462ef8041fc970e3615a20a9dd2b2e3047a073b2da729ef4f02b634bba8b7b83",
   "leaflet.css": "a7837102824184820dfa198d1ebcd109ff6d0ff9a2672a074b9a1b4d147d04c6",
   "leaflet.js": "db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a",
-  "papaparse.min.js": "b8e870c5d2b29772f10c9fa9a693c8b896aac8540ed6701e3cc6304c683febdb",
+  "papaparse.min.js": "e032656b2c709e9a756d5be817da9885d58b2313c43d432c414eb8534a752685",
   "shp.js": "7a41a70f4509b5d60c8c2516597e93ddc2eff1c9b052a8179be09e34d0a98a58",
   "togeojson.umd.js": "a0ebe44ff40f1cfc71dc6eafcaa0c083687fc26298d743d042c0a37335da8768"
 };
